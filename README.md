@@ -88,3 +88,9 @@ O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 0
 4. `finalize`: confere que todos os arquivos estão no release, monta o `checksums.sha256` e publica o release.
 
 O release fica em rascunho até o mês inteiro estar espelhado. Se o workflow for interrompido, a próxima execução pula os arquivos já enviados.
+
+## Aviso
+
+Este é um projeto independente, sem vínculo com a Receita Federal nem com a Casa dos Dados. Os dados são públicos e publicados pela Receita Federal; este repositório só os copia. A fonte de referência continua sendo a da Receita, e uma cópia aqui não substitui uma consulta oficial. Não há garantia de disponibilidade nem de atualização no prazo.
+
+Os arquivos de sócios têm nomes de pessoas físicas (com CPF parcialmente mascarado). Quem usa os dados é responsável por cumprir a LGPD.
