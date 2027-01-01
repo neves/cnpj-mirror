@@ -9,6 +9,10 @@ on:
         description: "Month to mirror (YYYY-MM). Leave blank to auto-detect latest."
         required: false
         default: ""
+      retry_attempt:
+        description: "Internal: automatic retry counter. Leave as 0."
+        required: false
+        default: "0"
       allow_unverified:
         description: "Publish even if the second source is unavailable for cross-checking (not recommended)."
         type: boolean
@@ -535,3 +539,42 @@ jobs:
             --latest
 
           echo "OK Release ${TAG} published"
+
+  # ─────────────────────────────────────────────────────────────
+  # 5. If something failed, start a fresh run (up to 2 times).
+  #    Files already uploaded are skipped, so only the failures are redone.
+  #    A run cannot be re-run while it is still in progress, hence a new dispatch.
+  # ─────────────────────────────────────────────────────────────
+  retry:
+    name: Retry failed run
+    needs: [detect, upload-file, finalize]
+    if: |
+      always() &&
+      (needs.upload-file.result == 'failure' || needs.finalize.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+
+    steps:
+      - name: Dispatch a new run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATTEMPT: ${{ github.event.inputs.retry_attempt }}
+          MONTH: ${{ needs.detect.outputs.month }}
+          ALLOW_UNVERIFIED: ${{ github.event.inputs.allow_unverified }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${ATTEMPT:-0}" =~ ^[0-9]+$ ]] || ATTEMPT=0
+          if [[ "${ATTEMPT}" -ge 2 ]]; then
+            echo "::error::Still failing after ${ATTEMPT} automatic retries. Re-run manually."
+            exit 1
+          fi
+          echo "Waiting 5 minutes before retry $((ATTEMPT + 1)) of 2..."
+          sleep 300
+          gh workflow run mirror.yml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF_NAME}" \
+            -f month="${MONTH}" \
+            -f retry_attempt="$((ATTEMPT + 1))" \
+            -f allow_unverified="${ALLOW_UNVERIFIED:-false}"
