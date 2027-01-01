@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint workflows and shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # actionlint also runs shellcheck on every run: block (shellcheck is
+      # preinstalled on the runner image).
+      - name: actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/914e7df21a07ef503a81201c76d2b11c789d3fca/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+
+      - name: shellcheck scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(scripts/*.sh tests/*.sh)
+          if (( ${#files[@]} )); then shellcheck "${files[@]}"; fi
+
+  test:
+    name: Unit and script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Shell tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for t in tests/test_*.sh; do
+            echo "=== $t"
+            bash "$t"
+          done
