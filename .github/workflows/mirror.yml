@@ -527,17 +527,24 @@ jobs:
               print(item['name'] + '.sha256')
           " | sort)
 
-          mkdir -p sum_parts
+          # Sidecars exist only for files processed in a run that has not been
+          # finalized yet; files verified earlier keep their lines in the
+          # checksums.sha256 already published, so both sources are merged.
+          mkdir -p sum_parts existing
           while IFS= read -r sumfile; do
             gh release download "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --pattern "${sumfile}" \
-              --dir sum_parts/ 2>/dev/null \
-              || echo "::warning::Could not download ${sumfile}"
+              --dir sum_parts/ 2>/dev/null || true
           done <<< "${NAMES}"
+          gh release download "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern checksums.sha256 \
+            --dir existing/ 2>/dev/null || true
 
-          # Build combined checksums.sha256
-          cat sum_parts/*.sha256 | sort -k2 > checksums.sha256
+          echo "${MATRIX}" > matrix.json
+          python3 scripts/merge-checksums.py matrix.json sum_parts \
+            --existing existing/checksums.sha256 > checksums.sha256
           echo "checksums.sha256 contents:"
           cat checksums.sha256
 
