@@ -37,7 +37,7 @@ jobs:
       proceed: ${{ steps.check_release.outputs.proceed }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Detect month and list files
         id: info
@@ -184,7 +184,7 @@ jobs:
       release_id: ${{ steps.create.outputs.release_id }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Create or get draft release
         id: create
@@ -424,7 +424,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Collect checksums, verify all assets, and publish
         env:
