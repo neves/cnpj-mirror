@@ -12,6 +12,8 @@ cleanup() {
 trap cleanup EXIT
 
 FAILS=0
+# Set by start_server and read through indirect expansion (${!cdport}) in run_case.
+# shellcheck disable=SC2034
 PORT_rf="" PORT_cd="" PORT_cdbad="" PORT_cdstall=""
 pass() { echo "  ok   $1"; }
 fail() { echo "  FAIL $1"; FAILS=$((FAILS + 1)); }
