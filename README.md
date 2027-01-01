@@ -1,5 +1,7 @@
 # CNPJ Mirror
 
+> Prefere Parquet? A versão Parquet deste espelho está em [neves/cnpj-parquet](https://github.com/neves/cnpj-parquet).
+
 Espelho dos dados públicos de CNPJ da Receita Federal, publicado como GitHub Releases (um release por mês, com tag `YYYY-MM`).
 
 ## Fontes
