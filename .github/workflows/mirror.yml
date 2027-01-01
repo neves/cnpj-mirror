@@ -15,8 +15,9 @@ on:
         required: false
         default: false
 
+# Read-only by default; only the jobs that touch releases get write access.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ─────────────────────────────────────────────────────────────
@@ -170,6 +171,8 @@ jobs:
   create-release:
     name: Create draft release
     needs: detect
+    permissions:
+      contents: write
     if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     outputs:
@@ -214,6 +217,8 @@ jobs:
   upload-file:
     name: "Upload ${{ matrix.name }}"
     needs: [detect, create-release]
+    permissions:
+      contents: write
     if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -406,6 +411,8 @@ jobs:
   finalize:
     name: Publish release
     needs: [detect, create-release, upload-file]
+    permissions:
+      contents: write
     if: |
       needs.detect.outputs.proceed == 'true' &&
       !failure() && !cancelled()
