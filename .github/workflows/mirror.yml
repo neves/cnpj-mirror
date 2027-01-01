@@ -46,6 +46,7 @@ jobs:
       release_tag: ${{ steps.info.outputs.release_tag }}
       already_done: ${{ steps.check_release.outputs.already_done }}
       proceed: ${{ steps.check_release.outputs.proceed }}
+      changed: ${{ steps.check_release.outputs.changed }}
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -85,6 +86,9 @@ jobs:
           CHANGED=$(echo "${SUMMARY}" | python3 -c "import sys,json; print(', '.join(json.load(sys.stdin)['mismatch']))")
           HAS_CHECKSUMS=$(echo "${SUMMARY}" | python3 -c "import sys,json; print(str(json.load(sys.stdin)['has_checksums']).lower())")
           echo "Release isDraft=${IS_DRAFT}, has_checksums=${HAS_CHECKSUMS}, missing=[${MISSING}]"
+          if [[ "${IS_DRAFT}" == "false" ]]; then
+            echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"
+          fi
 
           # Did the source change files after we published them? Only reported:
           # published releases are never overwritten automatically.
@@ -324,6 +328,37 @@ jobs:
           echo "OK Release ${TAG} published"
 
   # ─────────────────────────────────────────────────────────────
+  # Published month whose files changed at the source: open an issue
+  # (once). The release itself is never overwritten automatically.
+  # ─────────────────────────────────────────────────────────────
+  notify-changed:
+    name: Report files changed at the source
+    needs: detect
+    if: needs.detect.outputs.changed != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts
+
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MONTH: ${{ needs.detect.outputs.month }}
+          CHANGED: ${{ needs.detect.outputs.changed }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'The Receita Federal now reports a different size than the published release %s for: %s.\n\nThe release was not changed. To refresh those files, delete the affected assets (and checksums.sha256) from the release and run the Mirror CNPJ workflow for %s.\n' \
+            "${MONTH}" "${CHANGED}" "${MONTH}" > "${RUNNER_TEMP}/issue.md"
+          bash scripts/open-issue.sh "Receita changed files of ${MONTH} after publication" "${RUNNER_TEMP}/issue.md"
+
+  # ─────────────────────────────────────────────────────────────
   # 5. If something failed, start a fresh run (up to 2 times).
   #    Files already uploaded are skipped, so only the failures are redone.
   #    A run cannot be re-run while it is still in progress, hence a new dispatch.
@@ -337,8 +372,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      issues: write
 
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts
+
       - name: Dispatch a new run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -351,6 +391,10 @@ jobs:
           [[ "${ATTEMPT:-0}" =~ ^[0-9]+$ ]] || ATTEMPT=0
           if [[ "${ATTEMPT}" -ge 2 ]]; then
             echo "::error::Still failing after ${ATTEMPT} automatic retries. Re-run manually."
+            RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            printf 'The mirror of %s still failed after %s automatic retries.\n\nLast run: %s\n\nFiles already uploaded are kept; re-running the workflow only redoes the failed ones.\n' \
+              "${MONTH}" "${ATTEMPT}" "${RUN_URL}" > "${RUNNER_TEMP}/issue.md"
+            bash scripts/open-issue.sh "Mirror of ${MONTH} failed" "${RUNNER_TEMP}/issue.md" --comment-if-exists
             exit 1
           fi
           echo "Waiting 5 minutes before retry $((ATTEMPT + 1)) of 2..."

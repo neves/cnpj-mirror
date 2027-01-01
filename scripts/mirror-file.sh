@@ -12,7 +12,7 @@
 #   GH_TOKEN for gh
 # Optional (defaults are the production values; tests override them)
 #   RF_BASE, CD_BASE, PART_BYTES, GH_LIMIT, MAX_RETRIES, RETRY_SLEEP_UNIT,
-#   STALL_BYTES_PER_SEC, STALL_SECONDS
+#   STALL_BYTES_PER_SEC, STALL_SECONDS, RANGE_MIN_BYTES, RANGE_BYTES, RANGE_PARALLEL
 set -euo pipefail
 
 : "${RF_BASE:=https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9}"
@@ -25,6 +25,12 @@ set -euo pipefail
 # aborted, so an attempt fails quickly instead of hanging.
 : "${STALL_BYTES_PER_SEC:=102400}"
 : "${STALL_SECONDS:=120}"
+# The Receita serves about 0.7 MB/s per connection to GitHub runners and the
+# total grows with the number of connections, so large files are cross-checked
+# as several ranges read in parallel instead of one long stream.
+: "${RANGE_MIN_BYTES:=268435456}"
+: "${RANGE_BYTES:=134217728}"
+: "${RANGE_PARALLEL:=8}"
 : "${ALLOW_UNVERIFIED:=false}"
 : "${ASSET_STATUS:=missing}"
 
@@ -57,6 +63,71 @@ stream_sha256() {
   curl -fSL --progress-bar --connect-timeout 30 \
     --speed-limit "${STALL_BYTES_PER_SEC}" --speed-time "${STALL_SECONDS}" \
     --max-time 7200 "$1" | sha256sum | cut -d' ' -f1
+}
+
+# Cross-check range $2 of FNAME.tmp against the same bytes read from URL $1.
+# Writes OK, DIFF or ERR to $3/$2. No "set -e" here: it runs in the background.
+check_range() {
+  local url="$1" i="$2" dir="$3" start len end local_sha remote_sha try
+  start=$((i * RANGE_BYTES))
+  len=$((ACTUAL_SIZE - start))
+  if [[ ${len} -gt ${RANGE_BYTES} ]]; then len=${RANGE_BYTES}; fi
+  end=$((start + len - 1))
+  local_sha=$(dd if="${FNAME}.tmp" iflag=skip_bytes,count_bytes skip="${start}" count="${len}" \
+    bs=16M status=none | sha256sum | cut -d' ' -f1)
+  for try in 1 2 3; do
+    if remote_sha=$(curl -fsS --connect-timeout 30 \
+        --speed-limit "${STALL_BYTES_PER_SEC}" --speed-time "${STALL_SECONDS}" \
+        --max-time 3600 -r "${start}-${end}" "${url}" | sha256sum | cut -d' ' -f1); then
+      if [[ "${remote_sha}" == "${local_sha}" ]]; then echo OK; else echo DIFF; fi > "${dir}/${i}"
+      return 0
+    fi
+    echo "::warning::Range ${i} (${start}-${end}) failed, try ${try}/3" >&2
+    sleep $((try * RETRY_SLEEP_UNIT))
+  done
+  echo ERR > "${dir}/${i}"
+}
+
+# Compare FNAME.tmp with URL in parallel ranges. Returns 0 identical,
+# 1 transfer error (the local file may still be fine), 2 the bytes differ.
+ranges_match() {
+  local url="$1" dir="${FNAME}.ranges" n i result ok=0 diff=0 err=0
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  n=$(((ACTUAL_SIZE + RANGE_BYTES - 1) / RANGE_BYTES))
+  echo "Cross-checking ${n} ranges of up to ${RANGE_BYTES} bytes, ${RANGE_PARALLEL} at a time"
+  for ((i = 0; i < n; i++)); do
+    while [[ $(jobs -rp | wc -l) -ge ${RANGE_PARALLEL} ]]; do wait -n || true; done
+    check_range "${url}" "${i}" "${dir}" &
+  done
+  wait
+  for ((i = 0; i < n; i++)); do
+    result=$(cat "${dir}/${i}" 2>/dev/null || echo ERR)
+    case "${result}" in
+      OK) ok=$((ok + 1)) ;;
+      DIFF) diff=$((diff + 1)) ;;
+      *) err=$((err + 1)) ;;
+    esac
+  done
+  rm -rf "${dir}"
+  echo "Ranges: ${ok} identical, ${diff} different, ${err} failed to read"
+  if [[ ${diff} -gt 0 ]]; then return 2; fi
+  if [[ ${err} -gt 0 ]]; then return 1; fi
+  return 0
+}
+
+# Compare FNAME.tmp (hash ${REAL_SHA}) with the same file at URL $1.
+# Returns 0 identical, 1 transfer error, 2 the bytes differ.
+cross_check() {
+  local sha
+  if [[ ${ACTUAL_SIZE} -ge ${RANGE_MIN_BYTES} ]]; then
+    ranges_match "$1"
+    return
+  fi
+  if ! sha=$(stream_sha256 "$1"); then return 1; fi
+  if [[ "${sha}" == "${REAL_SHA}" ]]; then return 0; fi
+  echo "Hashes: ${REAL_SHA} (downloaded) vs ${sha} (other source)"
+  return 2
 }
 
 # Two-letter suffix of part number $1, as split(1) names them: aa, ab, ..., az, ba
@@ -158,14 +229,15 @@ while [[ ${attempt} -lt ${MAX_RETRIES} ]]; do
   if [[ -n "${cross_url}" ]]; then
     echo "Cross-checking against: ${cross_url}"
     cross_start=${SECONDS}
-    if ! cross_sha=$(stream_sha256 "${cross_url}"); then
+    cross_rc=0
+    cross_check "${cross_url}" || cross_rc=$?
+    echo "Cross-check read took $((SECONDS - cross_start))s"
+    if [[ ${cross_rc} -eq 1 ]]; then
       echo "::warning::Cross-check download failed on attempt ${attempt}; keeping the verified download"
       sleep $((attempt * RETRY_SLEEP_UNIT))
       continue
-    fi
-    echo "Cross-check read took $((SECONDS - cross_start))s"
-    if [[ "${cross_sha}" != "${REAL_SHA}" ]]; then
-      echo "::warning::Sources disagree for ${FNAME}: ${REAL_SHA} vs ${cross_sha}"
+    elif [[ ${cross_rc} -ne 0 ]]; then
+      echo "::warning::Sources disagree for ${FNAME}"
       rm -f "${FNAME}.tmp"
       sleep $((attempt * RETRY_SLEEP_UNIT))
       continue

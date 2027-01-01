@@ -5,9 +5,47 @@ import os
 import shutil
 import sys
 
+a = sys.argv[1:]
+
+if a[:1] == ["issue"]:
+    # Issues live in $FAKE_ISSUES_DIR as <n>.json ({"title", "comments": []}).
+    I = os.environ["FAKE_ISSUES_DIR"]
+    os.makedirs(I, exist_ok=True)
+
+    def opt(name):
+        return a[a.index(name) + 1]
+
+    def body():
+        with open(opt("--body-file")) as f:
+            return f.read()
+
+    if a[1] == "list":
+        items = []
+        for fn in sorted(os.listdir(I)):
+            with open(os.path.join(I, fn)) as f:
+                d = json.load(f)
+            items.append({"number": int(fn.split(".")[0]), "title": d["title"]})
+        import subprocess
+
+        print(subprocess.run(["jq", "-r", opt("--jq")], input=json.dumps(items), capture_output=True, text=True).stdout.strip())
+    elif a[1] == "create":
+        n = len(os.listdir(I)) + 1
+        with open(os.path.join(I, f"{n}.json"), "w") as f:
+            json.dump({"title": opt("--title"), "body": body(), "comments": []}, f)
+        print(f"https://github.com/o/r/issues/{n}")
+    elif a[1] == "comment":
+        path = os.path.join(I, f"{a[2]}.json")
+        with open(path) as f:
+            d = json.load(f)
+        d["comments"].append(body())
+        with open(path, "w") as f:
+            json.dump(d, f)
+    else:
+        sys.exit("fake gh: unsupported: " + " ".join(a))
+    sys.exit(0)
+
 D = os.environ["FAKE_RELEASE_DIR"]
 os.makedirs(D, exist_ok=True)
-a = sys.argv[1:]
 
 if a[:2] == ["release", "upload"]:
     for f in (x for x in a[3:] if not x.startswith("--")):
