@@ -12,7 +12,7 @@ Espelho dos dados públicos de CNPJ da Receita Federal, publicado como GitHub Re
 <!-- months:start -->
 | Mês | Publicado em | Arquivos | Tamanho | Release |
 |-----|--------------|----------|---------|---------|
-| (nenhum ainda) | | | | |
+| 2026-12 | 2027-01-01 | 37 | 7,92 GB | [2026-12](https://github.com/neves/cnpj-mirror/releases/tag/2026-12) |
 <!-- months:end -->
 
 A tabela é atualizada pelo workflow depois de cada publicação.
