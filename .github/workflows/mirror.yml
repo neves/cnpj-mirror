@@ -247,6 +247,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   upload-file:
     name: "Upload ${{ matrix.name }}"
+    timeout-minutes: 120
     needs: [detect, create-release]
     permissions:
       contents: write
@@ -310,6 +311,11 @@ jobs:
           MAX_RETRIES=3
           ATTEMPT=0
 
+          # A transfer slower than 100 KB/s for 2 minutes counts as stalled and
+          # is aborted, so the attempt fails quickly instead of hanging.
+          STALL_BYTES_PER_SEC=102400
+          STALL_SECONDS=120
+
           # Download with resume. A partial file is only reused when it came from
           # the same URL, so bytes from two different sources are never mixed.
           download_file() {
@@ -321,6 +327,7 @@ jobs:
             echo "${url}" > "${out}.src"
             echo "Downloading from: ${url}"
             curl -fL -C - --retry 3 --retry-delay 5 --retry-max-time 600 \
+              --connect-timeout 30 --speed-limit "${STALL_BYTES_PER_SEC}" --speed-time "${STALL_SECONDS}" \
               --max-time 7200 \
               --progress-bar \
               -o "${out}" \
@@ -329,7 +336,9 @@ jobs:
 
           # Hash a remote file while streaming it; nothing is written to disk.
           stream_sha256() {
-            curl -fsSL --max-time 7200 "$1" | sha256sum | cut -d' ' -f1
+            curl -fsSL --connect-timeout 30 \
+              --speed-limit "${STALL_BYTES_PER_SEC}" --speed-time "${STALL_SECONDS}" \
+              --max-time 7200 "$1" | sha256sum | cut -d' ' -f1
           }
 
           while [[ ${ATTEMPT} -lt ${MAX_RETRIES} ]]; do
@@ -387,8 +396,7 @@ jobs:
             if [[ -n "${CROSS_URL}" ]]; then
               echo "Cross-checking against: ${CROSS_URL}"
               if ! CROSS_SHA=$(stream_sha256 "${CROSS_URL}"); then
-                echo "::warning::Cross-check download failed on attempt ${ATTEMPT}"
-                rm -f "${FNAME}.tmp"
+                echo "::warning::Cross-check download failed on attempt ${ATTEMPT}; keeping the verified download"
                 sleep $((ATTEMPT * 30))
                 continue
               fi
