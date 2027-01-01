@@ -176,6 +176,8 @@ jobs:
       release_id: ${{ steps.create.outputs.release_id }}
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Create or get draft release
         id: create
         env:
@@ -189,11 +191,12 @@ jobs:
           EXISTING=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json id 2>/dev/null || echo "")
           if [[ -z "${EXISTING}" ]]; then
             echo "Creating new draft release ${TAG}"
-            NOTES="Dados publicos de CNPJ da Receita Federal - ${MONTH}. Fonte: Receita Federal (WebDAV) com fallback para Casa dos Dados. Inclui checksums.sha256 para verificacao de integridade."
+            sed -e "s|{{MONTH}}|${MONTH}|g" -e "s|{{REPO}}|${GITHUB_REPOSITORY}|g" \
+              .github/release-notes.md > "${RUNNER_TEMP}/notes.md"
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "CNPJ ${MONTH}" \
-              --notes "${NOTES}" \
+              --notes-file "${RUNNER_TEMP}/notes.md" \
               --draft \
               --latest=false
             echo "Created draft release ${TAG}"
@@ -359,9 +362,12 @@ jobs:
 
             # ── Upload to GitHub Release (split files >2GB) ──────────────
             GH_LIMIT=2147483648
+            PART_SUMS=""
             if [[ ${ACTUAL_SIZE} -gt ${GH_LIMIT} ]]; then
               echo "File is ${ACTUAL_SIZE} bytes (>2GB), splitting into 1.9GB parts"
               split -b 1900000000 --suffix-length=2 "${FNAME}" "${FNAME}.part-"
+              PART_SUMS=$(sha256sum "${FNAME}.part-"*)
+              echo "${PART_SUMS}"
               for PART in "${FNAME}.part-"*; do
                 echo "Uploading part: ${PART}"
                 gh release upload "${TAG}" "${PART}" \
@@ -379,6 +385,9 @@ jobs:
 
             # ── Upload per-file SHA-256 sidecar (finalize collects them) ─
             printf '%s  %s\n' "${REAL_SHA}" "${FNAME}" > "${FNAME}.sha256"
+            if [[ -n "${PART_SUMS}" ]]; then
+              echo "${PART_SUMS}" >> "${FNAME}.sha256"
+            fi
             gh release upload "${TAG}" "${FNAME}.sha256" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
@@ -403,10 +412,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Collect checksums, verify all assets, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.detect.outputs.release_tag }}
+          MONTH: ${{ needs.detect.outputs.month }}
           MATRIX: ${{ needs.detect.outputs.matrix }}
         shell: bash
         run: |
@@ -469,10 +481,13 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
           done <<< "${NAMES}"
 
-          # Publish
+          # Publish (notes are refreshed so older releases get the current text)
+          sed -e "s|{{MONTH}}|${MONTH}|g" -e "s|{{REPO}}|${GITHUB_REPOSITORY}|g" \
+            .github/release-notes.md > "${RUNNER_TEMP}/notes.md"
           echo "Publishing release ${TAG}..."
           gh release edit "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
             --draft=false \
             --latest
 
