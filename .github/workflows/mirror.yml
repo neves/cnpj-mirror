@@ -171,6 +171,18 @@ jobs:
           ASSET_COUNT=$(echo "${RELEASE_INFO}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('assets',[])))")
 
           echo "Release isDraft=${IS_DRAFT}, assets=${ASSET_COUNT}, expected=${EXPECTED}"
+
+          # Did the source change files after we published them? Only reported:
+          # published releases are never overwritten automatically.
+          if [[ "${IS_DRAFT}" == "false" ]]; then
+            echo "${RELEASE_INFO}" | python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin)['assets']))" > "${RUNNER_TEMP}/assets.json"
+            echo "${MATRIX}" > "${RUNNER_TEMP}/matrix.json"
+            CHANGED=$(python3 scripts/check-assets.py summary "${RUNNER_TEMP}/assets.json" "${RUNNER_TEMP}/matrix.json" \
+              | python3 -c "import sys,json; print(', '.join(json.load(sys.stdin)['mismatch']))")
+            if [[ -n "${CHANGED}" ]]; then
+              echo "::warning::The source now has different sizes than the published release ${TAG} for: ${CHANGED}. The release was not changed."
+            fi
+          fi
           if [[ "${IS_DRAFT}" == "false" && "${ASSET_COUNT}" -ge "${EXPECTED}" ]]; then
             echo "already_done=true" >> "$GITHUB_OUTPUT"
             echo "proceed=false" >> "$GITHUB_OUTPUT"
@@ -248,22 +260,27 @@ jobs:
       matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
 
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: scripts
+
       - name: Check if asset already uploaded
         id: check_asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.detect.outputs.release_tag }}
           FNAME: ${{ matrix.name }}
+          FSIZE: ${{ matrix.size }}
         shell: bash
         run: |
           set -euo pipefail
-          ASSETS=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-            --json assets --jq '.assets[].name' 2>/dev/null || echo "")
-          HAS_ZIP=$(echo "${ASSETS}" | grep -cxF "${FNAME}" || true)
-          HAS_PART=$(echo "${ASSETS}" | grep -cxF "${FNAME}.part-aa" || true)
-          HAS_SUM=$(echo "${ASSETS}" | grep -cxF "${FNAME}.sha256" || true)
-          if [[ ( "${HAS_ZIP}" -gt 0 || "${HAS_PART}" -gt 0 ) && "${HAS_SUM}" -gt 0 ]]; then
-            echo "Asset ${FNAME} already uploaded (zip+sha256 present), skipping"
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets' \
+            > "${RUNNER_TEMP}/assets.json" 2>/dev/null || echo '[]' > "${RUNNER_TEMP}/assets.json"
+          STATUS=$(python3 scripts/check-assets.py status "${RUNNER_TEMP}/assets.json" \
+            --name "${FNAME}" --size "${FSIZE}")
+          echo "Status of ${FNAME} in the release: ${STATUS}"
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          if [[ "${STATUS}" == "ok" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -280,6 +297,7 @@ jobs:
           CD_DIR: ${{ needs.detect.outputs.cd_dir }}
           BEST_SOURCE: ${{ needs.detect.outputs.source }}
           ALLOW_UNVERIFIED: ${{ github.event.inputs.allow_unverified }}
+          ASSET_STATUS: ${{ steps.check_asset.outputs.status }}
         shell: bash
         run: |
           set -euo pipefail
@@ -393,6 +411,18 @@ jobs:
 
             mv "${FNAME}.tmp" "${FNAME}"
             rm -f "${FNAME}.tmp.src"
+
+            # The file changed at the source: drop the old copy first, so no
+            # parts of the previous version are left behind.
+            if [[ "${ASSET_STATUS}" == "mismatch" ]]; then
+              ESCAPED=${FNAME//./\\.}
+              gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' \
+                | grep -E "^${ESCAPED}(\.part-[a-z]{2}|\.sha256)?$" \
+                | while read -r OLD; do
+                    echo "Removing outdated asset ${OLD}"
+                    gh release delete-asset "${TAG}" "${OLD}" --repo "${GITHUB_REPOSITORY}" --yes
+                  done || true
+            fi
 
             # ── Upload to GitHub Release (split files >2GB) ──────────────
             GH_LIMIT=2147483648
