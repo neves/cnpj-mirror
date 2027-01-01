@@ -36,6 +36,7 @@ jobs:
   detect:
     name: Detect available month
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       month: ${{ steps.info.outputs.month }}
       rf_dir: ${{ steps.info.outputs.rf_dir }}
@@ -56,100 +57,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          WEBDAV_BASE="https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9"
-          CD_BASE="https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos"
-
-          # ── Determine target month ──────────────────────────────────────
-          if [[ -n "${MANUAL_MONTH}" ]]; then
-            # The value ends up in URLs and in the release tag: accept YYYY-MM only
-            if [[ ! "${MANUAL_MONTH}" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]]; then
-              echo "::error::Invalid month '${MANUAL_MONTH}'. Expected YYYY-MM."
-              exit 1
-            fi
-            TARGET_MONTH="${MANUAL_MONTH}"
-          else
-            TARGET_MONTH=""
-            # Only months whose folder has been untouched for 6 hours: while the
-            # Receita is still uploading, the folder keeps changing.
-            RF_MONTHS=$(curl -sf --max-time 30 -X PROPFIND \
-              -H "Depth: 1" "${WEBDAV_BASE}/" \
-              | python3 scripts/parse-months.py --min-age-hours 6 2>/dev/null || echo "")
-
-            for M in ${RF_MONTHS}; do
-              COUNT=$(curl -sf --max-time 30 -X PROPFIND \
-                -H "Depth: 1" "${WEBDAV_BASE}/${M}/" \
-                | python3 scripts/count-files.py 2>/dev/null || echo "0")
-              if [[ "${COUNT}" -ge 37 ]]; then
-                TARGET_MONTH="${M}"
-                break
-              fi
-            done
-
-            # Fallback: Casa dos Dados
-            if [[ -z "${TARGET_MONTH}" ]]; then
-              TARGET_MONTH=$(curl -sf --max-time 30 "${CD_BASE}/" \
-                | grep -oP 'href="\K\d{4}-\d{2}-\d{2}(?=/)' \
-                | sort -r | head -1 | cut -c1-7 || echo "")
-            fi
-          fi
-
-          if [[ -z "${TARGET_MONTH}" ]]; then
-            echo "::error::Could not detect available month"
-            exit 1
-          fi
-          echo "Target month: ${TARGET_MONTH}"
-
-          # ── Measure source speed ────────────────────────────────────────
-          # Fetch the first 10 MiB of a large file: a tiny file only measures latency.
-          SPEED_FILE="Empresas1.zip"
-          probe_speed() {
-            local speed
-            speed=$(curl -s --max-time 30 -r 0-10485759 -o /dev/null \
-              -w '%{speed_download}' "$1" 2>/dev/null || true)
-            echo "${speed:-0}"
-          }
-
-          RF_SPEED=$(probe_speed "${WEBDAV_BASE}/${TARGET_MONTH}/${SPEED_FILE}")
-
-          # Find Casa dos Dados directory (YYYY-MM-DD format)
-          CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
-            | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"/]+(?=/)' \
-            | head -1 || echo "")
-
-          if [[ -n "${CD_DIR}" ]]; then
-            CD_SPEED=$(probe_speed "${CD_BASE}/${CD_DIR}/${SPEED_FILE}")
-          else
-            CD_SPEED="0"
-          fi
-
-          echo "RF speed: ${RF_SPEED} | CD speed: ${CD_SPEED}"
-          if python3 -c "import sys; sys.exit(0 if float('${RF_SPEED}') >= float('${CD_SPEED}') else 1)"; then
-            BEST_SOURCE="receita_federal"
-          else
-            BEST_SOURCE="casadados"
-          fi
-          echo "Best source: ${BEST_SOURCE}"
-
-          # ── Fetch file list from RF WebDAV ─────────────────────────────
-          PROPFIND=$(curl -sf --max-time 30 -X PROPFIND \
-            -H "Depth: 1" "${WEBDAV_BASE}/${TARGET_MONTH}/")
-
-          MATRIX=$(echo "${PROPFIND}" | python3 scripts/build-matrix.py)
-          echo "Matrix built: $(echo "${MATRIX}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d['include']), 'files')")"
-
-          RELEASE_TAG="${TARGET_MONTH}"
-
-          echo "month=${TARGET_MONTH}" >> "$GITHUB_OUTPUT"
-          echo "rf_dir=${TARGET_MONTH}" >> "$GITHUB_OUTPUT"
-          echo "cd_dir=${CD_DIR}" >> "$GITHUB_OUTPUT"
-          echo "source=${BEST_SOURCE}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          {
-            echo "matrix<<EOF_MATRIX"
-            echo "${MATRIX}"
-            echo "EOF_MATRIX"
-          } >> "$GITHUB_OUTPUT"
+          # Picks the month, lists its files with exact sizes, finds the Casa dos
+          # Dados folder and measures both sources. Retries flaky responses.
+          python3 scripts/detect-month.py \
+            --month "${MANUAL_MONTH}" \
+            --min-age-hours 6 \
+            --github-output "${GITHUB_OUTPUT}"
 
       - name: Check if release is already complete
         id: check_release
@@ -206,8 +119,6 @@ jobs:
       contents: write
     if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
-    outputs:
-      release_id: ${{ steps.create.outputs.release_id }}
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -238,9 +149,6 @@ jobs:
             echo "Release ${TAG} already exists"
           fi
 
-          RELEASE_ID=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json databaseId --jq '.databaseId')
-          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
-          echo "Release ID: ${RELEASE_ID}"
 
   # ─────────────────────────────────────────────────────────────
   # 3. Download and upload each file (parallel matrix)
@@ -487,6 +395,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   finalize:
     name: Publish release
+    timeout-minutes: 30
     needs: [detect, create-release, upload-file]
     permissions:
       contents: write
