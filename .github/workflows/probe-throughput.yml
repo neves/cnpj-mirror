@@ -1,0 +1,37 @@
+name: Probe throughput (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Receita Federal, 1 vs 4 vs 8 parallel Range connections
+        shell: bash
+        run: |
+          set -uo pipefail
+          URL="https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/2026-12/Estabelecimentos0.zip"
+          SIZE=2354172516
+          run() { # run N SECONDS: N connections on distinct ranges, report aggregate throughput
+            local n=$1 secs=$2 i pids=() out
+            out=$(mktemp -d)
+            for ((i = 0; i < n; i++)); do
+              local start=$((i * (SIZE / n)))
+              curl -s --max-time "${secs}" -r "${start}-$((start + 400*1024*1024))" -o /dev/null \
+                -w '%{size_download}\n' "${URL}" > "${out}/${i}" &
+              pids+=($!)
+            done
+            wait "${pids[@]}" 2>/dev/null
+            cat "${out}"/* | awk -v n="${n}" -v s="${secs}" '{t+=$1} END {printf "%d connection(s): %.2f MB/s aggregate (%.2f MB/s each)\n", n, t/s/1e6, t/s/1e6/n}'
+          }
+          for n in 1 4 8 1 16; do run "${n}" 20; done
+      - name: Casa dos Dados, for reference
+        shell: bash
+        run: |
+          URL="https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos/2026-12-13/Estabelecimentos0.zip"
+          curl -s --max-time 10 -r 0-419430400 -o /dev/null -w '1 connection: %{speed_download} B/s\n' -A "cnpj-mirror/1.0" "${URL}"
