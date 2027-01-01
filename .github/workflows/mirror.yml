@@ -1,0 +1,499 @@
+name: Mirror CNPJ
+
+on:
+  schedule:
+    # Run daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Month to mirror (YYYY-MM). Leave blank to auto-detect latest."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # 1. Detect which month is available and build the file matrix
+  # ─────────────────────────────────────────────────────────────
+  detect:
+    name: Detect available month
+    runs-on: ubuntu-latest
+    outputs:
+      month: ${{ steps.info.outputs.month }}
+      rf_dir: ${{ steps.info.outputs.rf_dir }}
+      cd_dir: ${{ steps.info.outputs.cd_dir }}
+      source: ${{ steps.info.outputs.source }}
+      matrix: ${{ steps.info.outputs.matrix }}
+      checksums: ${{ steps.info.outputs.checksums }}
+      release_tag: ${{ steps.info.outputs.release_tag }}
+      already_done: ${{ steps.check_release.outputs.already_done }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect month and list files
+        id: info
+        env:
+          MANUAL_MONTH: ${{ github.event.inputs.month }}
+        run: |
+          set -euo pipefail
+
+          WEBDAV_BASE="https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9"
+          CD_BASE="https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos"
+
+          # ── Determine target month ──────────────────────────────────────
+          if [[ -n "${MANUAL_MONTH}" ]]; then
+            TARGET_MONTH="${MANUAL_MONTH}"
+          else
+            # Auto-detect: newest RF month with >= 37 files
+            TARGET_MONTH=""
+            RF_MONTHS=$(curl -sf --max-time 30 -X PROPFIND \
+              -H "Depth: 1" "${WEBDAV_BASE}/" \
+              | python3 -c "
+          import sys, re, xml.etree.ElementTree as ET
+          root = ET.fromstring(sys.stdin.read())
+          ns = {'d': 'DAV:'}
+          months = []
+          for r in root.findall('d:response', ns):
+              href = r.find('d:href', ns).text.rstrip('/')
+              part = href.split('/')[-1]
+              import re as re2
+              if re2.match(r'^\d{4}-\d{2}$', part):
+                  months.append(part)
+          for m in sorted(months, reverse=True):
+              print(m)
+          " 2>/dev/null || echo "")
+
+            for M in ${RF_MONTHS}; do
+              COUNT=$(curl -sf --max-time 30 -X PROPFIND \
+                -H "Depth: 1" "${WEBDAV_BASE}/${M}/" \
+                | python3 -c "
+          import sys, xml.etree.ElementTree as ET
+          root = ET.fromstring(sys.stdin.read())
+          ns = {'d': 'DAV:'}
+          print(sum(1 for r in root.findall('d:response', ns)
+                    if r.find('d:href', ns).text.endswith('.zip')))
+          " 2>/dev/null || echo "0")
+              if [[ "${COUNT}" -ge 37 ]]; then
+                TARGET_MONTH="${M}"
+                break
+              fi
+            done
+
+            # Fallback: Casa dos Dados
+            if [[ -z "${TARGET_MONTH}" ]]; then
+              TARGET_MONTH=$(curl -sf --max-time 30 "${CD_BASE}/" \
+                | grep -oP 'href="\K\d{4}-\d{2}-\d{2}(?=/)' \
+                | sort -r | head -1 | cut -c1-7 || echo "")
+            fi
+          fi
+
+          if [[ -z "${TARGET_MONTH}" ]]; then
+            echo "::error::Could not detect available month"
+            exit 1
+          fi
+
+          echo "Target month: ${TARGET_MONTH}"
+
+          # ── Measure source speed (first 1MB) ──────────────────────────
+          RF_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
+            "${WEBDAV_BASE}/${TARGET_MONTH}/Cnaes.zip" 2>/dev/null || echo "0")
+          CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
+            | grep -oP 'href="\K'"${TARGET_MONTH}"'-\d{2}(?=/)' \
+            | head -1 || echo "")
+          if [[ -n "${CD_DIR}" ]]; then
+            CD_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
+              "${CD_BASE}/${TARGET_MONTH}-${CD_DIR##*-}/Cnaes.zip" 2>/dev/null || echo "0")
+          else
+            # Try to find Casa dos Dados directory name
+            CD_DIR_FULL=$(curl -sf --max-time 15 "${CD_BASE}/" \
+              | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"]+(?=/)' \
+              | head -1 || echo "")
+            if [[ -n "${CD_DIR_FULL}" ]]; then
+              CD_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
+                "${CD_BASE}/${CD_DIR_FULL}/Cnaes.zip" 2>/dev/null || echo "0")
+              CD_DIR="${CD_DIR_FULL}"
+            else
+              CD_SPEED="0"
+              CD_DIR=""
+            fi
+          fi
+
+          echo "RF speed: ${RF_SPEED} | CD speed: ${CD_SPEED}"
+          if python3 -c "import sys; sys.exit(0 if float('${RF_SPEED}') >= float('${CD_SPEED}') else 1)"; then
+            BEST_SOURCE="receita_federal"
+          else
+            BEST_SOURCE="casadados"
+          fi
+          echo "Best source: ${BEST_SOURCE}"
+
+          # ── Fetch file list with checksums from RF WebDAV ─────────────
+          PROPFIND=$(curl -sf --max-time 30 -X PROPFIND \
+            -H "Depth: 1" "${WEBDAV_BASE}/${TARGET_MONTH}/")
+
+          FILE_JSON=$(echo "${PROPFIND}" | python3 -c "
+          import sys, json, xml.etree.ElementTree as ET
+          root = ET.fromstring(sys.stdin.read())
+          ns = {'d': 'DAV:'}
+          files = []
+          for r in root.findall('d:response', ns):
+              href = r.find('d:href', ns).text
+              fname = href.rstrip('/').split('/')[-1]
+              if not fname.endswith('.zip'):
+                  continue
+              for prop in r.findall('.//d:prop', ns):
+                  s = prop.find('d:getcontentlength', ns)
+                  e = prop.find('d:getetag', ns)
+                  if s is not None and e is not None:
+                      files.append({
+                          'name': fname,
+                          'size': int(s.text),
+                          'md5': e.text.strip('\"'),
+                      })
+          files.sort(key=lambda x: x['name'])
+          print(json.dumps(files))
+          ")
+
+          # ── Build checksums file content ───────────────────────────────
+          CHECKSUMS=$(echo "${FILE_JSON}" | python3 -c "
+          import sys, json
+          files = json.load(sys.stdin)
+          for f in files:
+              print(f[\"md5\"] + '  ' + f['name'])
+          ")
+
+          # ── Build GitHub Actions matrix ────────────────────────────────
+          MATRIX=$(echo "${FILE_JSON}" | python3 -c "
+          import sys, json
+          files = json.load(sys.stdin)
+          # GitHub matrix: max 256 jobs. We have 37 files, fine.
+          items = []
+          for f in files:
+              items.append({
+                  'name': f['name'],
+                  'size': f['size'],
+                  'md5': f['md5'],
+              })
+          print(json.dumps({'include': items}))
+          ")
+
+          # ── Find Casa dos Dados directory for this month ───────────────
+          if [[ -z "${CD_DIR}" ]]; then
+            CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
+              | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"]+(?=/)' \
+              | head -1 || echo "")
+          fi
+
+          RELEASE_TAG="${TARGET_MONTH}"
+
+          # Output
+          echo "month=${TARGET_MONTH}" >> "$GITHUB_OUTPUT"
+          echo "rf_dir=${TARGET_MONTH}" >> "$GITHUB_OUTPUT"
+          echo "cd_dir=${CD_DIR}" >> "$GITHUB_OUTPUT"
+          echo "source=${BEST_SOURCE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+          # Multi-line outputs via heredoc
+          {
+            echo "matrix<<EOF_MATRIX"
+            echo "${MATRIX}"
+            echo "EOF_MATRIX"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "checksums<<EOF_CHECKSUMS"
+            echo "${CHECKSUMS}"
+            echo "EOF_CHECKSUMS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check if release is already complete
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.info.outputs.release_tag }}
+          MATRIX: ${{ steps.info.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          EXPECTED=$(echo "${MATRIX}" | python3 -c "
+          import sys, json
+          m = json.load(sys.stdin)
+          print(len(m['include']))
+          ")
+
+          RELEASE_INFO=$(gh release view "${TAG}" --json isDraft,assets 2>/dev/null || echo '{"isDraft":true,"assets":[]}')
+          IS_DRAFT=$(echo "${RELEASE_INFO}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(str(d.get('isDraft',True)).lower())")
+          ASSET_COUNT=$(echo "${RELEASE_INFO}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('assets',[])))")
+
+          echo "Release isDraft=${IS_DRAFT}, assets=${ASSET_COUNT}, expected=${EXPECTED}"
+
+          if [[ "${IS_DRAFT}" == "false" && "${ASSET_COUNT}" -ge "${EXPECTED}" ]]; then
+            echo "already_done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already_done=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ─────────────────────────────────────────────────────────────
+  # 2. Create (or ensure) the draft release
+  # ─────────────────────────────────────────────────────────────
+  create-release:
+    name: Create draft release
+    needs: detect
+    if: needs.detect.outputs.already_done == 'false'
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+
+    steps:
+      - name: Create or get draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.release_tag }}
+          MONTH: ${{ needs.detect.outputs.month }}
+          CHECKSUMS: ${{ needs.detect.outputs.checksums }}
+        run: |
+          set -euo pipefail
+
+          # Write checksums file
+          echo "${CHECKSUMS}" > checksums.md5
+
+          # Check if release exists
+          EXISTING=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json id,isDraft 2>/dev/null || echo "")
+
+          if [[ -z "${EXISTING}" ]]; then
+            echo "Creating new draft release ${TAG}"
+            RELEASE_ID=$(gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "CNPJ ${MONTH}" \
+              --notes "Dados públicos de CNPJ da Receita Federal — ${MONTH}
+
+          **Fonte primária**: Receita Federal (WebDAV)
+          **Fonte secundária**: Casa dos Dados (fallback)
+
+          Contém $(echo "${CHECKSUMS}" | wc -l) arquivos ZIP.
+
+          ## Verificação de integridade
+          Use o arquivo \`checksums.md5\` para verificar cada arquivo:
+          \`\`\`
+          md5sum -c checksums.md5
+          \`\`\`
+
+          ## Arquivos > 2 GB
+          Arquivos divididos em partes (sufixo \`.part-aa\`, \`.part-ab\`, etc.) devem ser remontados antes da verificação:
+          \`\`\`
+          cat NomeArquivo.zip.part-* > NomeArquivo.zip
+          md5sum -c checksums.md5
+          \`\`\`
+          " \
+              --draft \
+              --latest=false \
+              checksums.md5 \
+              2>&1)
+            echo "Created release"
+          else
+            echo "Release ${TAG} already exists"
+            # Upload/update checksums
+            gh release upload "${TAG}" checksums.md5 --clobber --repo "${GITHUB_REPOSITORY}" || true
+          fi
+
+          RELEASE_ID=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json databaseId --jq '.databaseId')
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+          echo "Release ID: ${RELEASE_ID}"
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. Download and upload each file (parallel matrix)
+  # ─────────────────────────────────────────────────────────────
+  upload-file:
+    name: "Upload ${{ matrix.name }}"
+    needs: [detect, create-release]
+    if: needs.detect.outputs.already_done == 'false'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
+
+    steps:
+      - name: Check if asset already uploaded
+        id: check_asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.release_tag }}
+          FNAME: ${{ matrix.name }}
+        run: |
+          ASSETS=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null || echo "")
+          if echo "${ASSETS}" | grep -qxF "${FNAME}"; then
+            echo "Asset ${FNAME} already exists, skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and upload ${{ matrix.name }}
+        if: steps.check_asset.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.release_tag }}
+          FNAME: ${{ matrix.name }}
+          FSIZE: ${{ matrix.size }}
+          EXPECTED_MD5: ${{ matrix.md5 }}
+          RF_DIR: ${{ needs.detect.outputs.rf_dir }}
+          CD_DIR: ${{ needs.detect.outputs.cd_dir }}
+          BEST_SOURCE: ${{ needs.detect.outputs.source }}
+        run: |
+          set -euo pipefail
+
+          WEBDAV_BASE="https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9"
+          CD_BASE="https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos"
+          RF_URL="${WEBDAV_BASE}/${RF_DIR}/${FNAME}"
+          CD_URL=""
+          if [[ -n "${CD_DIR}" ]]; then
+            CD_URL="${CD_BASE}/${CD_DIR}/${FNAME}"
+          fi
+
+          MAX_RETRIES=3
+          ATTEMPT=0
+
+          download_file() {
+            local url="$1"
+            local out="$2"
+            echo "Downloading from: ${url}"
+            curl -fL --retry 3 --retry-delay 5 --retry-max-time 600 \
+              --max-time 7200 \
+              --progress-bar \
+              -o "${out}" \
+              "${url}"
+          }
+
+          while [[ ${ATTEMPT} -lt ${MAX_RETRIES} ]]; do
+            ATTEMPT=$((ATTEMPT + 1))
+            echo "=== Attempt ${ATTEMPT}/${MAX_RETRIES} for ${FNAME} ==="
+            rm -f "${FNAME}" "${FNAME}.tmp"
+
+            # Try primary source first, then fallback
+            DOWNLOADED=false
+            if [[ "${BEST_SOURCE}" == "receita_federal" ]]; then
+              PRIMARY_URL="${RF_URL}"
+              FALLBACK_URL="${CD_URL}"
+            else
+              PRIMARY_URL="${CD_URL:-${RF_URL}}"
+              FALLBACK_URL="${RF_URL}"
+            fi
+
+            if download_file "${PRIMARY_URL}" "${FNAME}.tmp"; then
+              DOWNLOADED=true
+            elif [[ -n "${FALLBACK_URL}" ]] && download_file "${FALLBACK_URL}" "${FNAME}.tmp"; then
+              DOWNLOADED=true
+            fi
+
+            if [[ "${DOWNLOADED}" != "true" ]]; then
+              echo "::warning::Download failed on attempt ${ATTEMPT}"
+              sleep $((ATTEMPT * 30))
+              continue
+            fi
+
+            # ── Verify size ──────────────────────────────────────────────
+            ACTUAL_SIZE=$(stat -c '%s' "${FNAME}.tmp")
+            echo "Expected size: ${FSIZE}, actual: ${ACTUAL_SIZE}"
+            if [[ "${ACTUAL_SIZE}" != "${FSIZE}" ]]; then
+              echo "::warning::Size mismatch on attempt ${ATTEMPT} (expected ${FSIZE}, got ${ACTUAL_SIZE})"
+              sleep $((ATTEMPT * 30))
+              continue
+            fi
+
+            # ── Verify MD5 ───────────────────────────────────────────────
+            if [[ -n "${EXPECTED_MD5}" ]]; then
+              ACTUAL_MD5=$(md5sum "${FNAME}.tmp" | cut -d' ' -f1)
+              echo "Expected MD5: ${EXPECTED_MD5}, actual: ${ACTUAL_MD5}"
+              if [[ "${ACTUAL_MD5}" != "${EXPECTED_MD5}" ]]; then
+                echo "::warning::MD5 mismatch on attempt ${ATTEMPT}"
+                sleep $((ATTEMPT * 30))
+                continue
+              fi
+              echo "✓ Checksum verified"
+            fi
+
+            mv "${FNAME}.tmp" "${FNAME}"
+
+            # ── Upload to GitHub Release ─────────────────────────────────
+            # GitHub release file size limit is 2 GB (2,147,483,648 bytes)
+            GH_LIMIT=2147483648
+            if [[ ${ACTUAL_SIZE} -gt ${GH_LIMIT} ]]; then
+              echo "File > 2GB, splitting into 1.9GB parts"
+              split -b 1900000000 --suffix-length=2 "${FNAME}" "${FNAME}.part-"
+              for PART in "${FNAME}.part-"*; do
+                echo "Uploading part: ${PART}"
+                gh release upload "${TAG}" "${PART}" \
+                  --repo "${GITHUB_REPOSITORY}" \
+                  --clobber
+              done
+              rm "${FNAME}"
+            else
+              echo "Uploading ${FNAME} (${ACTUAL_SIZE} bytes)"
+              gh release upload "${TAG}" "${FNAME}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --clobber
+              rm "${FNAME}"
+            fi
+
+            echo "✓ ${FNAME} uploaded successfully"
+            exit 0
+          done
+
+          echo "::error::All ${MAX_RETRIES} attempts failed for ${FNAME}"
+          exit 1
+
+  # ─────────────────────────────────────────────────────────────
+  # 4. Publish the release once all uploads succeed
+  # ─────────────────────────────────────────────────────────────
+  finalize:
+    name: Publish release
+    needs: [detect, create-release, upload-file]
+    if: |
+      needs.detect.outputs.already_done == 'false' &&
+      !failure() && !cancelled()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify asset count and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect.outputs.release_tag }}
+          MATRIX: ${{ needs.detect.outputs.matrix }}
+        run: |
+          set -euo pipefail
+
+          # Count expected files (each large file becomes 2 parts; others 1 each)
+          # We accept the release as complete when all regular-sized assets are present
+          # and large files have their parts.
+          ASSETS=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '[.assets[].name]')
+          ASSET_COUNT=$(echo "${ASSETS}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
+          echo "Assets in release: ${ASSET_COUNT}"
+          echo "Assets: $(echo "${ASSETS}" | python3 -c "import sys,json; print(', '.join(json.load(sys.stdin)))")"
+
+          # All matrix files must be accounted for
+          MISSING=$(echo "${MATRIX}" | python3 -c "
+          import sys, json
+          matrix = json.load(sys.stdin)
+          assets_json = sys.argv[1]
+          assets = set(json.loads(assets_json))
+          missing = []
+          for item in matrix['include']:
+              name = item['name']
+              # Check direct upload or split parts
+              if name not in assets and (name + '.part-aa') not in assets:
+                  missing.append(name)
+          if missing:
+              print('Missing: ' + ', '.join(missing))
+              sys.exit(1)
+          " "${ASSETS}")
+
+          echo "All assets verified. Publishing release ${TAG}..."
+          gh release edit "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --draft=false \
+            --latest
+
+          echo "✓ Release ${TAG} published"

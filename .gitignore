@@ -1,0 +1,7 @@
+*.zip
+*.zip.tmp
+*.zip.part-*
+*.tar.gz
+__pycache__/
+*.pyc
+.env
