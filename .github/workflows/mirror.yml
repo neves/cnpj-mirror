@@ -15,6 +15,12 @@ on:
         required: false
         default: false
 
+# One run at a time: a scheduled run and a manual run must not upload to the
+# same draft release concurrently. The newer run waits instead of cancelling.
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
 # Read-only by default; only the jobs that touch releases get write access.
 permissions:
   contents: read
