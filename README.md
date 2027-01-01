@@ -24,6 +24,21 @@ O download usa a fonte mais rápida e cai para a outra se falhar. A outra fonte 
 
 O GitHub limita cada arquivo de release a 2 GiB. Arquivos maiores (hoje, `Estabelecimentos0.zip`, com 2,19 GiB) são divididos em partes `.part-aa`, `.part-ab`, e assim por diante.
 
+## Formato dos dados
+
+Cada `.zip` contém um único CSV (por exemplo, `Cnaes.zip` traz `F.K03200$Z.D61212.CNAECSV`). Os arquivos são texto com campos separados por `;` e entre aspas, **sem linha de cabeçalho**, em **ISO-8859-1 (latin1)**, não UTF-8:
+
+```
+"0111301";"Cultivo de arroz"
+```
+
+O significado e a ordem das colunas de cada tabela estão no dicionário de dados da Receita Federal:
+
+- [Layout dos arquivos (PDF)](https://www.gov.br/receitafederal/dados/cnpj-metadados.pdf)
+- [Página oficial dos dados públicos do CNPJ](https://www.gov.br/receitafederal/pt-br/assuntos/orientacao-tributaria/cadastros/consultas/dados-publicos-cnpj)
+
+Uma empresa aparece em `Empresas`, seus estabelecimentos em `Estabelecimentos` e seus sócios em `Socios`, ligados pelo CNPJ básico (os 8 primeiros dígitos). Os números no nome (`Empresas0` a `Empresas9`) apenas dividem o volume em partes; não indicam categoria.
+
 ## Como baixar
 
 Um mês inteiro, com a [CLI do GitHub](https://cli.github.com/):
