@@ -1,47 +1,46 @@
 # CNPJ Mirror
 
-Mirror automático dos dados públicos de CNPJ da Receita Federal do Brasil, distribuídos como GitHub Releases.
+Espelho dos dados públicos de CNPJ da Receita Federal, publicado como GitHub Releases (um release por mês, com tag `YYYY-MM`).
 
 ## Fontes
 
 | Fonte | URL |
 |-------|-----|
-| **Receita Federal (oficial)** | https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/ |
-| **Casa dos Dados (espelho)** | https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos/ |
+| Receita Federal (oficial) | https://arquivos.receitafederal.gov.br/public.php/dav/files/YggdBLfdninEJX9/ |
+| Casa dos Dados (espelho) | https://dados-abertos-rf-cnpj.casadosdados.com.br/arquivos/ |
 
-Os downloads usam a fonte mais rápida e fazem fallback automático para a segunda.
+O download usa a fonte mais rápida e cai para a outra se falhar. A outra fonte também serve para conferir a cópia (veja abaixo).
 
-## Releases
-
-Cada mês tem um release dedicado no formato `YYYY-MM`, contendo todos os 37 arquivos ZIP.
-O release permanece em **draft** durante o processo de espelho e é publicado quando todos os arquivos são verificados com sucesso.
-
-## Arquivos por release
+## Conteúdo de cada release
 
 | Tipo | Arquivos |
 |------|----------|
-| Empresas | `Empresas0.zip` … `Empresas9.zip` (10 arquivos) |
-| Estabelecimentos | `Estabelecimentos0.zip` … `Estabelecimentos9.zip` (10 arquivos) |
-| Sócios | `Socios0.zip` … `Socios9.zip` (10 arquivos) |
+| Empresas | `Empresas0.zip` a `Empresas9.zip` |
+| Estabelecimentos | `Estabelecimentos0.zip` a `Estabelecimentos9.zip` |
+| Sócios | `Socios0.zip` a `Socios9.zip` |
 | Simples Nacional | `Simples.zip` |
-| Tabelas | `Cnaes.zip`, `Motivos.zip`, `Municipios.zip`, `Naturezas.zip`, `Paises.zip`, `Qualificacoes.zip` |
+| Tabelas de domínio | `Cnaes.zip`, `Motivos.zip`, `Municipios.zip`, `Naturezas.zip`, `Paises.zip`, `Qualificacoes.zip` |
+| Checksums | `checksums.sha256` |
 
-> **Nota**: arquivos maiores que 2 GB são divididos em partes `.part-aa`, `.part-ab`, etc. e um arquivo `.sha256` acompanha cada part para validação. Use `cat Arquivo.zip.part-* > Arquivo.zip` para reconstruir.
+O GitHub limita cada arquivo de release a 2 GiB. Arquivos maiores (hoje, `Estabelecimentos0.zip`, com 2,19 GiB) são divididos em partes `.part-aa`, `.part-ab`, e assim por diante.
 
 ## Verificação de integridade
 
-Cada release inclui um arquivo `checksums.md5` com o MD5 de todos os arquivos, gerado a partir dos ETags do WebDAV da Receita Federal.
+`checksums.sha256` contém o SHA-256 de cada arquivo. Para arquivos divididos, tem uma linha para cada parte e outra para o arquivo inteiro:
+
+```
+sha256sum -c --ignore-missing checksums.sha256
+```
+
+A Receita Federal não publica checksums. A garantia de cópia exata vem da comparação entre as duas fontes: o workflow baixa cada arquivo de uma fonte, calcula o SHA-256, lê o mesmo arquivo da outra fonte em streaming e só publica se os hashes forem iguais. Um mês só é espelhado quando as duas fontes já o têm.
 
 ## Automação
 
-O workflow `mirror.yml` executa diariamente às 06:00 UTC:
-1. Detecta qual mês está disponível nas fontes
-2. Cria ou retoma um release draft para aquele mês
-3. Baixa cada arquivo em paralelo (um job por arquivo) com retry automático
-4. Valida o checksum MD5 contra o ETag da Receita Federal
-5. Publica o release quando todos os arquivos são verificados
+O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 06:00 UTC, e também sob demanda (Actions, Mirror CNPJ, Run workflow, com o mês `YYYY-MM` opcional).
 
-## Execução manual
+1. `detect`: descobre o mês mais recente com os 37 arquivos completos, lista nome e tamanho de cada um e mede qual fonte é mais rápida.
+2. `create-release`: cria o release em rascunho (draft), ou reutiliza o existente.
+3. `upload-file`: um job por arquivo, em paralelo. Baixa, confere o tamanho, confere o SHA-256 contra a outra fonte, divide se passar de 2 GiB, envia ao release e grava o hash. Até 3 tentativas por arquivo.
+4. `finalize`: confere que todos os arquivos estão no release, monta o `checksums.sha256` e publica o release.
 
-Vá em **Actions → Mirror CNPJ** e clique em **Run workflow**, informando o mês desejado (`YYYY-MM`).
-
+O release fica em rascunho até o mês inteiro estar espelhado. Se o workflow for interrompido, a próxima execução pula os arquivos já enviados.
