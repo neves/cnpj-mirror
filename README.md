@@ -37,7 +37,7 @@ O significado e a ordem das colunas de cada tabela estão no dicionário de dado
 - [Layout dos arquivos (PDF)](https://www.gov.br/receitafederal/dados/cnpj-metadados.pdf)
 - [Página oficial dos dados públicos do CNPJ](https://www.gov.br/receitafederal/pt-br/assuntos/orientacao-tributaria/cadastros/consultas/dados-publicos-cnpj)
 
-Uma empresa aparece em `Empresas`, seus estabelecimentos em `Estabelecimentos` e seus sócios em `Socios`, ligados pelo CNPJ básico (os 8 primeiros dígitos). Os números no nome (`Empresas0` a `Empresas9`) apenas dividem o volume em partes; não indicam categoria.
+Uma empresa aparece em `Empresas`, seus estabelecimentos em `Estabelecimentos` e seus sócios em `Socios`, ligados pelo CNPJ básico (os 8 primeiros dígitos). Os números no nome (`Empresas0` a `Empresas9`) dividem o volume em partes que não são faixas de CNPJ: em `Socios0`, `Socios8` e `Socios9` os CNPJs básicos vão de cerca de 00000000 a 98000000. Para achar um CNPJ, leia todas as partes.
 
 ## Como baixar
 
