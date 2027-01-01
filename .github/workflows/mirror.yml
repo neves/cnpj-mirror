@@ -336,7 +336,7 @@ jobs:
 
           # Hash a remote file while streaming it; nothing is written to disk.
           stream_sha256() {
-            curl -fsSL --connect-timeout 30 \
+            curl -fSL --progress-bar --connect-timeout 30 \
               --speed-limit "${STALL_BYTES_PER_SEC}" --speed-time "${STALL_SECONDS}" \
               --max-time 7200 "$1" | sha256sum | cut -d' ' -f1
           }
@@ -395,11 +395,13 @@ jobs:
 
             if [[ -n "${CROSS_URL}" ]]; then
               echo "Cross-checking against: ${CROSS_URL}"
+              CROSS_START=${SECONDS}
               if ! CROSS_SHA=$(stream_sha256 "${CROSS_URL}"); then
                 echo "::warning::Cross-check download failed on attempt ${ATTEMPT}; keeping the verified download"
                 sleep $((ATTEMPT * 30))
                 continue
               fi
+              echo "Cross-check read took $((SECONDS - CROSS_START))s"
               if [[ "${CROSS_SHA}" != "${REAL_SHA}" ]]; then
                 echo "::warning::Sources disagree for ${FNAME}: ${REAL_SHA} vs ${CROSS_SHA}"
                 rm -f "${FNAME}.tmp"
