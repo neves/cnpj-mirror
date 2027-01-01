@@ -44,3 +44,4 @@ O workflow `mirror.yml` executa diariamente às 06:00 UTC:
 ## Execução manual
 
 Vá em **Actions → Mirror CNPJ** e clique em **Run workflow**, informando o mês desejado (`YYYY-MM`).
+
