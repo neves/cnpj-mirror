@@ -1,0 +1,67 @@
+name: Dry-run one file
+
+# Manual and read-only: runs scripts/mirror-file.sh on one real file of a month
+# with a fake `gh`, so nothing is uploaded. Shows the timing and the result of
+# the download and the cross-check of the two sources.
+
+on:
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Month (YYYY-MM)."
+        required: false
+        default: "2026-12"
+      file:
+        description: "File name, e.g. Estabelecimentos0.zip."
+        required: false
+        default: "Estabelecimentos0.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    name: "Dry-run ${{ github.event.inputs.file }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Run mirror-file.sh against the real sources
+        env:
+          MONTH: ${{ github.event.inputs.month }}
+          FILE: ${{ github.event.inputs.file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${MONTH}" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]] || { echo "::error::Invalid month"; exit 1; }
+          [[ "${FILE}" =~ ^[A-Za-z0-9]+\.zip$ ]] || { echo "::error::Invalid file name"; exit 1; }
+
+          # Exact size from the Receita and the Casa dos Dados folder, using the detection code.
+          eval "$(python3 - <<'PY'
+          import importlib.util, os
+          spec = importlib.util.spec_from_file_location("dm", "scripts/detect-month.py")
+          dm = importlib.util.module_from_spec(spec); spec.loader.exec_module(dm)
+          month, name = os.environ["MONTH"], os.environ["FILE"]
+          files = {f["name"]: f["size"] for f in dm.zip_files(dm.propfind(f"{dm.RF_BASE}/{month}/"))}
+          _, idx = dm.http(f"{dm.CD_BASE}/")
+          print(f"FSIZE={files[name]}")
+          print(f"CD_DIR={dm.find_cd_dir(idx.decode(), month)}")
+          PY
+          )"
+          echo "size=${FSIZE} cd_dir=${CD_DIR}"
+
+          export FAKE_RELEASE_DIR="${RUNNER_TEMP}/release"
+          export PATH="${PWD}/tests/fakebin:${PATH}"
+          export GITHUB_REPOSITORY=dry/run GH_TOKEN=unused TAG="${MONTH}" FNAME="${FILE}" FSIZE
+          export RF_DIR="${MONTH}" CD_DIR BEST_SOURCE=casadados ASSET_STATUS=missing ALLOW_UNVERIFIED=false
+
+          mkdir -p "${RUNNER_TEMP}/work"
+          cd "${RUNNER_TEMP}/work"
+          start=${SECONDS}
+          bash "${GITHUB_WORKSPACE}/scripts/mirror-file.sh"
+          echo "Whole script took $((SECONDS - start))s"
+          echo "--- what would have been uploaded:"
+          ls -l "${FAKE_RELEASE_DIR}"
+          echo "--- sidecar:"
+          cat "${FAKE_RELEASE_DIR}/${FILE}.sha256"
