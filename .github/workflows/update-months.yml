@@ -1,0 +1,57 @@
+name: Update months table
+
+# Rewrites the table of mirrored months in the README from the published
+# releases. Called by mirror.yml after a month is published; can be run by hand.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: update-months
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update README table
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+
+      - name: Rebuild the table
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq '[.[] | {tag: .tag_name, draft, published_at, url: .html_url, assets: [.assets[] | {name, size}]}]' \
+            > "${RUNNER_TEMP}/releases.json"
+          python3 scripts/update-months.py "${RUNNER_TEMP}/releases.json" README.md
+
+      - name: Commit if it changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- README.md; then
+            echo "Nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "README: update the table of mirrored months" -- README.md
+          for attempt in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push the README update"
+          exit 1

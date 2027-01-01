@@ -1,0 +1,55 @@
+name: Attest release checksums
+
+# Signs (Sigstore, through GitHub) a build-provenance attestation for every file
+# listed in a release's checksums.sha256, so anyone can prove a downloaded file
+# was published by this repository's workflow:
+#
+#   gh attestation verify Empresas0.zip --repo neves/cnpj-mirror
+#
+# Called by mirror.yml right after a month is published; it can also be run by
+# hand for a release published earlier.
+
+on:
+  workflow_call:
+    inputs:
+      month:
+        description: "Release to attest (YYYY-MM)."
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Release to attest (YYYY-MM)."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    name: "Attest ${{ inputs.month }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download checksums.sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MONTH: ${{ inputs.month }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${MONTH}" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]] || { echo "::error::Invalid month"; exit 1; }
+          gh release download "${MONTH}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern checksums.sha256 --dir "${RUNNER_TEMP}" --clobber
+          echo "Attesting $(wc -l < "${RUNNER_TEMP}/checksums.sha256") digests from ${MONTH}"
+
+      - name: Attest every digest in checksums.sha256
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/checksums.sha256

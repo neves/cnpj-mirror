@@ -328,6 +328,30 @@ jobs:
           echo "OK Release ${TAG} published"
 
   # ─────────────────────────────────────────────────────────────
+  # After a month is published: attest its checksums (so any file can be
+  # verified with `gh attestation verify`) and refresh the README table.
+  # ─────────────────────────────────────────────────────────────
+  attest:
+    name: Attest checksums
+    needs: [detect, finalize]
+    if: needs.finalize.result == 'success'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/attest.yml
+    with:
+      month: ${{ needs.detect.outputs.month }}
+
+  update-months:
+    name: Update months table
+    needs: finalize
+    if: needs.finalize.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/update-months.yml
+
+  # ─────────────────────────────────────────────────────────────
   # Published month whose files changed at the source: open an issue
   # (once). The release itself is never overwritten automatically.
   # ─────────────────────────────────────────────────────────────

@@ -2,7 +2,20 @@
 
 > Prefere Parquet? A versão Parquet deste espelho está em [neves/cnpj-parquet](https://github.com/neves/cnpj-parquet).
 
+[![CI](https://github.com/neves/cnpj-mirror/actions/workflows/ci.yml/badge.svg)](https://github.com/neves/cnpj-mirror/actions/workflows/ci.yml)
+[![Mirror CNPJ](https://github.com/neves/cnpj-mirror/actions/workflows/mirror.yml/badge.svg)](https://github.com/neves/cnpj-mirror/actions/workflows/mirror.yml)
+
 Espelho dos dados públicos de CNPJ da Receita Federal, publicado como GitHub Releases (um release por mês, com tag `YYYY-MM`).
+
+## Meses espelhados
+
+<!-- months:start -->
+| Mês | Publicado em | Arquivos | Tamanho | Release |
+|-----|--------------|----------|---------|---------|
+| (nenhum ainda) | | | | |
+<!-- months:end -->
+
+A tabela é atualizada pelo workflow depois de cada publicação.
 
 ## Fontes
 
@@ -185,19 +198,30 @@ cat Estabelecimentos0.zip.part-* > Estabelecimentos0.zip
 sha256sum -c --ignore-missing checksums.sha256
 ```
 
-A Receita Federal não publica checksums. A garantia de cópia exata vem da comparação entre as duas fontes: o workflow baixa cada arquivo de uma fonte, calcula o SHA-256, lê o mesmo arquivo da outra fonte em streaming e só publica se os hashes forem iguais. Um mês só é espelhado quando as duas fontes já o têm.
+A Receita Federal não publica checksums. A garantia de cópia exata vem da comparação entre as duas fontes: o workflow baixa cada arquivo de uma fonte, calcula o SHA-256 e compara com o mesmo arquivo lido da outra fonte (os arquivos grandes, em faixas), e só publica se forem idênticos. Um mês só é espelhado quando as duas fontes já o têm.
+
+Além disso, o `checksums.sha256` de cada mês tem um atestado assinado (Sigstore, via GitHub) de que foi publicado pelo workflow deste repositório. Para conferir um arquivo baixado:
+
+```
+gh attestation verify Empresas0.zip --repo neves/cnpj-mirror
+```
+
+Releases publicados são imutáveis: não é possível trocar arquivos nem mover a tag depois. Mais detalhes em [SECURITY.md](SECURITY.md). Os releases anteriores à ativação do atestado (2026-12) podem ser atestados manualmente pelo workflow `Attest release checksums`.
 
 ## Automação
 
-O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 06:00 UTC, e também sob demanda (Actions, Mirror CNPJ, Run workflow). Só uma execução roda por vez; as demais esperam na fila.
+O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 06:00 UTC, e também sob demanda (Actions, Mirror CNPJ, Run workflow). Só uma execução roda por vez; as demais esperam na fila. A Receita Federal precisa estar no ar: é dela que vêm a lista de arquivos com os tamanhos exatos e uma das duas leituras da conferência.
 
-1. `detect`: escolhe o mês mais recente que tenha os 37 arquivos e cuja pasta na Receita esteja sem alteração há 6 horas (enquanto a Receita ainda envia arquivos, a pasta muda). Lista nome e tamanho de cada arquivo. Mede qual fonte é mais rápida baixando 10 MiB de um arquivo grande em cada uma. Se o mês já está publicado e completo, a execução termina aqui.
+1. `detect` ([`detect-month.py`](scripts/detect-month.py)): escolhe o mês mais recente cuja pasta na Receita esteja sem alteração há 6 horas (enquanto a Receita ainda envia arquivos, a pasta muda) e que tenha pelo menos tantos arquivos quanto o mês anterior; se o conjunto de arquivos mudar, avisa. Repete consultas que falham ou que não voltam como XML válido. Lista nome e tamanho exato de cada arquivo, acha a pasta do mês na Casa dos Dados e mede qual fonte é mais rápida baixando 10 MiB de um arquivo grande em cada uma. Se o mês já está publicado e completo, a execução termina aqui. Se a Casa dos Dados ainda não tem o mês, espera.
 2. `create-release`: cria o release em rascunho (draft), ou reutiliza o existente.
-3. `upload-file`: um job por arquivo, em paralelo. Baixa da fonte mais rápida (retomando se a conexão cair, com fallback para a outra), confere o tamanho, calcula o SHA-256 e compara com o SHA-256 do mesmo arquivo lido da outra fonte. Arquivos acima de 2 GiB são cortados, hasheados e enviados uma parte por vez. Até 3 tentativas por arquivo. A leitura da Receita a partir dos runners do GitHub é lenta (cerca de 1 MB/s, contra ~65 MB/s da Casa dos Dados), então a conferência do maior arquivo (`Estabelecimentos0.zip`, 2,35 GB) leva cerca de 40 minutos, e um mês completo, de 40 a 50 minutos.
+3. `upload-file` ([`mirror-file.sh`](scripts/mirror-file.sh)): um job por arquivo, em paralelo. Baixa da fonte mais rápida (retomando se a conexão cair, com fallback para a outra, abortando transferências paradas), confere o tamanho e calcula o SHA-256. Depois compara com a outra fonte: arquivos menores de 256 MiB em um só stream, os maiores em faixas de 128 MiB, 8 por vez, porque a Receita entrega só ~0,7 MB/s por conexão aos runners do GitHub e o total cresce com o número de conexões (medido: 8 conexões, 5,7 MB/s; 16, 12 MB/s). Uma única faixa diferente reprova o arquivo. No maior arquivo (`Estabelecimentos0.zip`, 2,35 GB) isso leva cerca de 7 minutos, contra ~40 com um stream só. Arquivos acima de 2 GiB são cortados, hasheados e enviados uma parte por vez. Até 3 tentativas por arquivo.
 4. `finalize`: confere que todos os arquivos estão no release, junta os hashes no `checksums.sha256` (mantendo os de arquivos já verificados em execuções anteriores) e publica. O release só deixa de ser rascunho aqui, e só recebe o selo "Latest" se for o mês mais recente.
-5. `retry`: se `upload-file` ou `finalize` falhar, dispara uma nova execução após 5 minutos, no máximo 2 vezes. Arquivos já enviados são pulados.
+5. `attest` e `update-months`: atestam o `checksums.sha256` e atualizam a tabela de meses deste README.
+6. `retry`: se `upload-file` ou `finalize` falhar, dispara uma nova execução após 5 minutos, no máximo 2 vezes; os arquivos já enviados são pulados. Se ainda falhar, abre (ou comenta em) uma issue "Mirror of YYYY-MM failed".
 
-Se a Receita alterar arquivos de um mês já publicado, a execução diária registra um aviso com os nomes, mas não sobrescreve o release.
+Se a Receita alterar arquivos de um mês já publicado, o workflow abre uma issue (uma vez) com os nomes, mas não sobrescreve o release.
+
+Um mês completo leva cerca de 10 minutos, o tempo do maior arquivo.
 
 Parâmetros da execução manual:
 
@@ -209,13 +233,18 @@ Parâmetros da execução manual:
 
 ## Desenvolvimento
 
-Os scripts em `scripts/` têm testes de unidade:
+O workflow [`ci.yml`](.github/workflows/ci.yml) roda a cada push e pull request: `actionlint` (que também aplica `shellcheck` nos blocos `run`), `shellcheck` nos scripts e todos os testes. Os testes de `scripts/mirror-file.sh` e `scripts/open-issue.sh` rodam contra servidores HTTP locais e um `gh` falso (`tests/fakebin/gh`).
 
 ```
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests   # Python
+bash tests/test_mirror_file.sh          # shell
+bash tests/test_open_issue.sh
 ```
 
-O workflow manual [`profile-schema.yml`](.github/workflows/profile-schema.yml) (Actions, Profile CSV schema) baixa uma tabela de cada tipo de um release e mostra, por coluna, o formato e a distribuição dos valores. Foi a base da seção "Schema dos CSVs" e serve para rechecar o schema em meses futuros.
+Workflows manuais, somente leitura, para investigar sem alterar releases:
+
+- [`dry-run-file.yml`](.github/workflows/dry-run-file.yml) (Dry-run one file): roda o `mirror-file.sh` em um arquivo real de um mês, com um `gh` falso, e mostra tempos e hashes.
+- [`profile-schema.yml`](.github/workflows/profile-schema.yml) (Profile CSV schema): baixa uma tabela de cada tipo de um release e mostra, por coluna, o formato e a distribuição dos valores. Foi a base da seção "Schema dos CSVs" e serve para rechecar o schema em meses futuros.
 
 ## Volume e retenção
 
@@ -228,3 +257,7 @@ Nada é apagado automaticamente: todos os meses espelhados ficam disponíveis. M
 Este é um projeto independente, sem vínculo com a Receita Federal nem com a Casa dos Dados. Os dados são públicos e publicados pela Receita Federal; este repositório só os copia. A fonte de referência continua sendo a da Receita, e uma cópia aqui não substitui uma consulta oficial. Não há garantia de disponibilidade nem de atualização no prazo.
 
 Os arquivos de sócios têm nomes de pessoas físicas (com CPF parcialmente mascarado). Quem usa os dados é responsável por cumprir a LGPD.
+
+## Licença
+
+O código deste repositório é licenciado sob a [MIT](LICENSE). Os dados são públicos e pertencem à Receita Federal.
