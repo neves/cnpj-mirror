@@ -563,12 +563,25 @@ jobs:
           # Publish (notes are refreshed so older releases get the current text)
           sed -e "s|{{MONTH}}|${MONTH}|g" -e "s|{{REPO}}|${GITHUB_REPOSITORY}|g" \
             .github/release-notes.md > "${RUNNER_TEMP}/notes.md"
+          # "Latest" must be the newest published month. Tags are YYYY-MM, so a
+          # plain string comparison orders them; backfilling an old month must
+          # not take the badge away from a newer one.
+          NEWEST=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 \
+            --json tagName,isDraft \
+            --jq '.[] | select(.isDraft | not) | .tagName' \
+            | grep -E '^[0-9]{4}-[0-9]{2}$' | sort | tail -1 || true)
+          LATEST_FLAG="--latest"
+          if [[ -n "${NEWEST}" && "${TAG}" < "${NEWEST}" ]]; then
+            LATEST_FLAG="--latest=false"
+          fi
+          echo "Newest published month: ${NEWEST:-none}; flag for ${TAG}: ${LATEST_FLAG}"
+
           echo "Publishing release ${TAG}..."
           gh release edit "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --notes-file "${RUNNER_TEMP}/notes.md" \
             --draft=false \
-            --latest
+            "${LATEST_FLAG}"
 
           echo "OK Release ${TAG} published"
 
