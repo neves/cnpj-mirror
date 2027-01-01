@@ -89,6 +89,12 @@ O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 0
 
 O release fica em rascunho até o mês inteiro estar espelhado. Se o workflow for interrompido, a próxima execução pula os arquivos já enviados.
 
+## Volume e retenção
+
+Um mês ocupa cerca de 7,9 GB (7,4 GiB), ou seja, uns 95 GB por ano. O GitHub limita cada arquivo de release a 2 GiB e cada release a 1000 arquivos, mas não limita o tamanho total nem a banda ([documentação](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)).
+
+Nada é apagado automaticamente: todos os meses espelhados ficam disponíveis. Meses anteriores a 2026-12 não foram espelhados; para incluir um, rode o workflow manualmente informando o mês.
+
 ## Aviso
 
 Este é um projeto independente, sem vínculo com a Receita Federal nem com a Casa dos Dados. Os dados são públicos e publicados pela Receita Federal; este repositório só os copia. A fonte de referência continua sendo a da Receita, e uma cópia aqui não substitui uma consulta oficial. Não há garantia de disponibilidade nem de atualização no prazo.
