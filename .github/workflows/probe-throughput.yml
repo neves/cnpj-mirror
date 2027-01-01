@@ -26,7 +26,7 @@ jobs:
                 -w '%{size_download}\n' "${URL}" > "${out}/${i}" &
               pids+=($!)
             done
-            wait "${pids[@]}" 2>/dev/null
+            wait "${pids[@]}" || true
             cat "${out}"/* | awk -v n="${n}" -v s="${secs}" '{t+=$1} END {printf "%d connection(s): %.2f MB/s aggregate (%.2f MB/s each)\n", n, t/s/1e6, t/s/1e6/n}'
           }
           for n in 1 4 8 1 16; do run "${n}" 20; done
