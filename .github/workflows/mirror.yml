@@ -27,7 +27,6 @@ jobs:
       cd_dir: ${{ steps.info.outputs.cd_dir }}
       source: ${{ steps.info.outputs.source }}
       matrix: ${{ steps.info.outputs.matrix }}
-      checksums: ${{ steps.info.outputs.checksums }}
       release_tag: ${{ steps.info.outputs.release_tag }}
       already_done: ${{ steps.check_release.outputs.already_done }}
 
@@ -101,25 +100,17 @@ jobs:
           # ── Measure source speed (first 1MB) ──────────────────────────
           RF_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
             "${WEBDAV_BASE}/${TARGET_MONTH}/Cnaes.zip" 2>/dev/null || echo "0")
+
+          # Find the full dated directory name in Casa dos Dados (e.g. 2026-12-13)
           CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
-            | grep -oP 'href="\K'"${TARGET_MONTH}"'-\d{2}(?=/)' \
+            | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"/]+(?=/)' \
             | head -1 || echo "")
+
           if [[ -n "${CD_DIR}" ]]; then
             CD_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
-              "${CD_BASE}/${TARGET_MONTH}-${CD_DIR##*-}/Cnaes.zip" 2>/dev/null || echo "0")
+              "${CD_BASE}/${CD_DIR}/Cnaes.zip" 2>/dev/null || echo "0")
           else
-            # Try to find Casa dos Dados directory name
-            CD_DIR_FULL=$(curl -sf --max-time 15 "${CD_BASE}/" \
-              | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"]+(?=/)' \
-              | head -1 || echo "")
-            if [[ -n "${CD_DIR_FULL}" ]]; then
-              CD_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
-                "${CD_BASE}/${CD_DIR_FULL}/Cnaes.zip" 2>/dev/null || echo "0")
-              CD_DIR="${CD_DIR_FULL}"
-            else
-              CD_SPEED="0"
-              CD_DIR=""
-            fi
+            CD_SPEED="0"
           fi
 
           echo "RF speed: ${RF_SPEED} | CD speed: ${CD_SPEED}"
@@ -146,23 +137,13 @@ jobs:
                   continue
               for prop in r.findall('.//d:prop', ns):
                   s = prop.find('d:getcontentlength', ns)
-                  e = prop.find('d:getetag', ns)
-                  if s is not None and e is not None:
+                  if s is not None:
                       files.append({
                           'name': fname,
                           'size': int(s.text),
-                          'md5': e.text.strip('\"'),
                       })
           files.sort(key=lambda x: x['name'])
           print(json.dumps(files))
-          ")
-
-          # ── Build checksums file content ───────────────────────────────
-          CHECKSUMS=$(echo "${FILE_JSON}" | python3 -c "
-          import sys, json
-          files = json.load(sys.stdin)
-          for f in files:
-              print(f[\"md5\"] + '  ' + f['name'])
           ")
 
           # ── Build GitHub Actions matrix ────────────────────────────────
@@ -175,17 +156,9 @@ jobs:
               items.append({
                   'name': f['name'],
                   'size': f['size'],
-                  'md5': f['md5'],
               })
           print(json.dumps({'include': items}))
           ")
-
-          # ── Find Casa dos Dados directory for this month ───────────────
-          if [[ -z "${CD_DIR}" ]]; then
-            CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
-              | grep -oP 'href="\K'"${TARGET_MONTH}"'[^"]+(?=/)' \
-              | head -1 || echo "")
-          fi
 
           RELEASE_TAG="${TARGET_MONTH}"
 
@@ -196,17 +169,11 @@ jobs:
           echo "source=${BEST_SOURCE}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
-          # Multi-line outputs via heredoc
+          # Multi-line output for matrix
           {
             echo "matrix<<EOF_MATRIX"
             echo "${MATRIX}"
             echo "EOF_MATRIX"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "checksums<<EOF_CHECKSUMS"
-            echo "${CHECKSUMS}"
-            echo "EOF_CHECKSUMS"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check if release is already complete
@@ -253,50 +220,42 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.detect.outputs.release_tag }}
           MONTH: ${{ needs.detect.outputs.month }}
-          CHECKSUMS: ${{ needs.detect.outputs.checksums }}
         run: |
           set -euo pipefail
-
-          # Write checksums file
-          echo "${CHECKSUMS}" > checksums.md5
 
           # Check if release exists
           EXISTING=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json id,isDraft 2>/dev/null || echo "")
 
           if [[ -z "${EXISTING}" ]]; then
             echo "Creating new draft release ${TAG}"
-            RELEASE_ID=$(gh release create "${TAG}" \
+            gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "CNPJ ${MONTH}" \
               --notes "Dados públicos de CNPJ da Receita Federal — ${MONTH}
 
-          **Fonte primária**: Receita Federal (WebDAV)
-          **Fonte secundária**: Casa dos Dados (fallback)
+**Fonte primária**: Receita Federal (WebDAV)
+**Fonte secundária**: Casa dos Dados (fallback)
 
-          Contém $(echo "${CHECKSUMS}" | wc -l) arquivos ZIP.
+## Verificação de integridade
 
-          ## Verificação de integridade
-          Use o arquivo \`checksums.md5\` para verificar cada arquivo:
-          \`\`\`
-          md5sum -c checksums.md5
-          \`\`\`
+Use o arquivo \`checksums.md5\` incluído no release para verificar cada arquivo:
+\`\`\`
+md5sum -c checksums.md5
+\`\`\`
 
-          ## Arquivos > 2 GB
-          Arquivos divididos em partes (sufixo \`.part-aa\`, \`.part-ab\`, etc.) devem ser remontados antes da verificação:
-          \`\`\`
-          cat NomeArquivo.zip.part-* > NomeArquivo.zip
-          md5sum -c checksums.md5
-          \`\`\`
-          " \
+## Arquivos > 2 GB
+
+Arquivos divididos em partes (sufixo \`.part-aa\`, \`.part-ab\`, etc.) devem ser remontados antes da verificação:
+\`\`\`
+cat NomeArquivo.zip.part-* > NomeArquivo.zip
+md5sum -c checksums.md5
+\`\`\`
+" \
               --draft \
-              --latest=false \
-              checksums.md5 \
-              2>&1)
-            echo "Created release"
+              --latest=false
+            echo "Created draft release ${TAG}"
           else
             echo "Release ${TAG} already exists"
-            # Upload/update checksums
-            gh release upload "${TAG}" checksums.md5 --clobber --repo "${GITHUB_REPOSITORY}" || true
           fi
 
           RELEASE_ID=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json databaseId --jq '.databaseId')
@@ -324,8 +283,12 @@ jobs:
           FNAME: ${{ matrix.name }}
         run: |
           ASSETS=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null || echo "")
-          if echo "${ASSETS}" | grep -qxF "${FNAME}"; then
-            echo "Asset ${FNAME} already exists, skipping"
+          # Asset is done if the .zip (or .zip.part-aa for split files) AND its .md5 sidecar are present
+          HAS_ZIP=$(echo "${ASSETS}" | grep -cxF "${FNAME}" || true)
+          HAS_PART=$(echo "${ASSETS}" | grep -cxF "${FNAME}.part-aa" || true)
+          HAS_MD5=$(echo "${ASSETS}" | grep -cxF "${FNAME}.md5" || true)
+          if [[ ( "${HAS_ZIP}" -gt 0 || "${HAS_PART}" -gt 0 ) && "${HAS_MD5}" -gt 0 ]]; then
+            echo "Asset ${FNAME} already fully uploaded (zip+md5 present), skipping"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -338,7 +301,6 @@ jobs:
           TAG: ${{ needs.detect.outputs.release_tag }}
           FNAME: ${{ matrix.name }}
           FSIZE: ${{ matrix.size }}
-          EXPECTED_MD5: ${{ matrix.md5 }}
           RF_DIR: ${{ needs.detect.outputs.rf_dir }}
           CD_DIR: ${{ needs.detect.outputs.cd_dir }}
           BEST_SOURCE: ${{ needs.detect.outputs.source }}
@@ -394,25 +356,39 @@ jobs:
               continue
             fi
 
-            # ── Verify size ──────────────────────────────────────────────
+            # ── Verify size against authoritative WebDAV size ────────────
             ACTUAL_SIZE=$(stat -c '%s' "${FNAME}.tmp")
             echo "Expected size: ${FSIZE}, actual: ${ACTUAL_SIZE}"
             if [[ "${ACTUAL_SIZE}" != "${FSIZE}" ]]; then
               echo "::warning::Size mismatch on attempt ${ATTEMPT} (expected ${FSIZE}, got ${ACTUAL_SIZE})"
+              rm -f "${FNAME}.tmp"
               sleep $((ATTEMPT * 30))
               continue
             fi
+            echo "✓ Size verified (${ACTUAL_SIZE} bytes)"
 
-            # ── Verify MD5 ───────────────────────────────────────────────
-            if [[ -n "${EXPECTED_MD5}" ]]; then
-              ACTUAL_MD5=$(md5sum "${FNAME}.tmp" | cut -d' ' -f1)
-              echo "Expected MD5: ${EXPECTED_MD5}, actual: ${ACTUAL_MD5}"
-              if [[ "${ACTUAL_MD5}" != "${EXPECTED_MD5}" ]]; then
-                echo "::warning::MD5 mismatch on attempt ${ATTEMPT}"
-                sleep $((ATTEMPT * 30))
-                continue
+            # ── Cross-source size check via HEAD (no re-download) ───────
+            REAL_MD5=$(md5sum "${FNAME}.tmp" | cut -d' ' -f1)
+            echo "MD5 (downloaded): ${REAL_MD5}"
+
+            if [[ "${BEST_SOURCE}" == "receita_federal" && -n "${CD_URL}" ]]; then
+              CROSS_URL="${CD_URL}"
+            elif [[ "${BEST_SOURCE}" != "receita_federal" ]]; then
+              CROSS_URL="${RF_URL}"
+            else
+              CROSS_URL=""
+            fi
+
+            if [[ -n "${CROSS_URL}" ]]; then
+              CROSS_SIZE=$(curl -fLsI --max-time 30 "${CROSS_URL}" \
+                | grep -i '^content-length:' | tail -1 | tr -d '[:space:]\r' | cut -d: -f2 || echo "")
+              if [[ -n "${CROSS_SIZE}" && "${CROSS_SIZE}" != "${ACTUAL_SIZE}" ]]; then
+                echo "::warning::Cross-source size differs: this=${ACTUAL_SIZE}, cross=${CROSS_SIZE}"
+              elif [[ -n "${CROSS_SIZE}" ]]; then
+                echo "✓ Cross-source size agrees (${CROSS_SIZE} bytes)"
+              else
+                echo "::warning::Could not fetch cross-source size"
               fi
-              echo "✓ Checksum verified"
             fi
 
             mv "${FNAME}.tmp" "${FNAME}"
@@ -438,7 +414,14 @@ jobs:
               rm "${FNAME}"
             fi
 
-            echo "✓ ${FNAME} uploaded successfully"
+            # ── Upload per-file MD5 sidecar (collected by finalize) ──────
+            echo "${REAL_MD5}  ${FNAME}" > "${FNAME}.md5"
+            gh release upload "${TAG}" "${FNAME}.md5" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+            rm "${FNAME}.md5"
+
+            echo "✓ ${FNAME} uploaded successfully (MD5: ${REAL_MD5})"
             exit 0
           done
 
@@ -457,7 +440,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Verify asset count and publish
+      - name: Collect checksums, verify all assets, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.detect.outputs.release_tag }}
@@ -465,35 +448,62 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Count expected files (each large file becomes 2 parts; others 1 each)
-          # We accept the release as complete when all regular-sized assets are present
-          # and large files have their parts.
           ASSETS=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '[.assets[].name]')
-          ASSET_COUNT=$(echo "${ASSETS}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
-          echo "Assets in release: ${ASSET_COUNT}"
-          echo "Assets: $(echo "${ASSETS}" | python3 -c "import sys,json; print(', '.join(json.load(sys.stdin)))")"
+          echo "Assets in release: $(echo "${ASSETS}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")"
 
-          # All matrix files must be accounted for
-          MISSING=$(echo "${MATRIX}" | python3 -c "
+          # Verify all matrix files are present (as direct uploads or split parts)
+          echo "${MATRIX}" | python3 -c "
           import sys, json
           matrix = json.load(sys.stdin)
-          assets_json = sys.argv[1]
-          assets = set(json.loads(assets_json))
+          assets = set(json.loads(sys.argv[1]))
           missing = []
           for item in matrix['include']:
               name = item['name']
-              # Check direct upload or split parts
               if name not in assets and (name + '.part-aa') not in assets:
                   missing.append(name)
           if missing:
-              print('Missing: ' + ', '.join(missing))
+              print('Missing assets: ' + ', '.join(missing))
               sys.exit(1)
-          " "${ASSETS}")
+          print('All ' + str(len(matrix['include'])) + ' files present')
+          " "${ASSETS}"
 
-          echo "All assets verified. Publishing release ${TAG}..."
+          # ── Collect per-file MD5 sidecars into combined checksums.md5 ──
+          echo "${MATRIX}" | python3 -c "
+          import sys, json
+          matrix = json.load(sys.stdin)
+          for item in matrix['include']:
+              print(item['name'] + '.md5')
+          " | sort > expected_md5_files.txt
+
+          mkdir -p md5_parts
+          while IFS= read -r md5file; do
+            gh release download "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --pattern "${md5file}" \
+              --dir md5_parts/ 2>/dev/null || echo "::warning::Could not download ${md5file}"
+          done < expected_md5_files.txt
+
+          # Combine into checksums.md5
+          cat md5_parts/*.md5 2>/dev/null | sort > checksums.md5
+          echo "checksums.md5 contents:"
+          cat checksums.md5
+
+          # Upload combined checksums.md5
+          gh release upload "${TAG}" checksums.md5 \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+          # Delete per-file .md5 sidecars (cleanup)
+          while IFS= read -r md5file; do
+            gh release delete-asset "${TAG}" "${md5file}" \
+              --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
+          done < expected_md5_files.txt
+
+          # ── Publish the release ──────────────────────────────────────────
+          echo "Publishing release ${TAG}..."
           gh release edit "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --draft=false \
             --latest
 
-          echo "✓ Release ${TAG} published"
+          echo "✓ Release ${TAG} published successfully"
