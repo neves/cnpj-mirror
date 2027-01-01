@@ -36,6 +36,8 @@ NS = {"d": "DAV:"}
 MONTH_RE = re.compile(r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
 SPEED_FILE = "Empresas1.zip"
 SPEED_BYTES = 10 * 1024 * 1024
+# Casa dos Dados answers 403 to urllib's default User-Agent.
+USER_AGENT = "cnpj-mirror/1.0 (+https://github.com/neves/cnpj-mirror)"
 
 
 class DetectError(Exception):
@@ -48,7 +50,7 @@ def http(url, method="GET", headers=None, timeout=30, retries=3, read=True):
     last = None
     for attempt in range(1, retries + 1):
         try:
-            req = urllib.request.Request(url, method=method, headers=headers or {})
+            req = urllib.request.Request(url, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, (r.read() if read else b"")
         except urllib.error.HTTPError as e:
@@ -152,7 +154,7 @@ def choose_month(root_entries, list_month_files, min_age_hours, now):
 def probe_speed(url, limit=SPEED_BYTES, timeout=30):
     """Bytes per second while reading the first `limit` bytes; 0 if it fails."""
     try:
-        req = urllib.request.Request(url, headers={"Range": f"bytes=0-{limit - 1}"})
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes=0-{limit - 1}"})
         start = time.monotonic()
         got = 0
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -195,8 +197,12 @@ def detect(month_arg, min_age_hours, now=None):
     else:
         month, files, warnings = choose_month(root, list_month_files, min_age_hours, now)
 
-    _, cd_index = http(f"{CD_BASE}/")
-    cd_dir = find_cd_dir(cd_index.decode("utf-8", "replace"), month)
+    try:
+        _, cd_index = http(f"{CD_BASE}/")
+        cd_dir = find_cd_dir(cd_index.decode("utf-8", "replace"), month)
+    except DetectError as e:
+        warnings.append(f"Casa dos Dados index unavailable ({e}); the second source cannot be used")
+        cd_dir = ""
 
     names = {f["name"] for f in files}
     speed_file = SPEED_FILE if SPEED_FILE in names else max(files, key=lambda f: f["size"])["name"]

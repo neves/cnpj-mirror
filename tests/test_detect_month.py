@@ -114,6 +114,13 @@ class CasaDosDadosTest(unittest.TestCase):
         self.assertEqual(dm.find_cd_dir('<a href="2026-120-01/">', "2026-12"), "")
 
 
+class UserAgentTest(unittest.TestCase):
+    def test_user_agent_is_not_the_python_default(self):
+        # Casa dos Dados rejects "Python-urllib" with HTTP 403
+        self.assertNotIn("python", dm.USER_AGENT.lower())
+        self.assertIn("cnpj-mirror", dm.USER_AGENT)
+
+
 class DetectValidationTest(unittest.TestCase):
     def test_bad_manual_month_is_rejected_before_any_request(self):
         def no_network(*a, **k):
