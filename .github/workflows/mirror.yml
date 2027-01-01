@@ -95,8 +95,16 @@ jobs:
           echo "Target month: ${TARGET_MONTH}"
 
           # ── Measure source speed ────────────────────────────────────────
-          RF_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
-            "${WEBDAV_BASE}/${TARGET_MONTH}/Cnaes.zip" 2>/dev/null || echo "0")
+          # Fetch the first 10 MiB of a large file: a tiny file only measures latency.
+          SPEED_FILE="Empresas1.zip"
+          probe_speed() {
+            local speed
+            speed=$(curl -s --max-time 30 -r 0-10485759 -o /dev/null \
+              -w '%{speed_download}' "$1" 2>/dev/null || true)
+            echo "${speed:-0}"
+          }
+
+          RF_SPEED=$(probe_speed "${WEBDAV_BASE}/${TARGET_MONTH}/${SPEED_FILE}")
 
           # Find Casa dos Dados directory (YYYY-MM-DD format)
           CD_DIR=$(curl -sf --max-time 15 "${CD_BASE}/" \
@@ -104,8 +112,7 @@ jobs:
             | head -1 || echo "")
 
           if [[ -n "${CD_DIR}" ]]; then
-            CD_SPEED=$(curl -sf --max-time 15 -o /dev/null -w '%{speed_download}' \
-              "${CD_BASE}/${CD_DIR}/Cnaes.zip" 2>/dev/null || echo "0")
+            CD_SPEED=$(probe_speed "${CD_BASE}/${CD_DIR}/${SPEED_FILE}")
           else
             CD_SPEED="0"
           fi
