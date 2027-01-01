@@ -9,6 +9,11 @@ on:
         description: "Month to mirror (YYYY-MM). Leave blank to auto-detect latest."
         required: false
         default: ""
+      allow_unverified:
+        description: "Publish even if the second source is unavailable for cross-checking (not recommended)."
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -28,6 +33,7 @@ jobs:
       matrix: ${{ steps.info.outputs.matrix }}
       release_tag: ${{ steps.info.outputs.release_tag }}
       already_done: ${{ steps.check_release.outputs.already_done }}
+      proceed: ${{ steps.check_release.outputs.proceed }}
 
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +132,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.info.outputs.release_tag }}
           MATRIX: ${{ steps.info.outputs.matrix }}
+          CD_DIR: ${{ steps.info.outputs.cd_dir }}
+          ALLOW_UNVERIFIED: ${{ github.event.inputs.allow_unverified }}
         shell: bash
         run: |
           set -euo pipefail
@@ -142,8 +150,18 @@ jobs:
           echo "Release isDraft=${IS_DRAFT}, assets=${ASSET_COUNT}, expected=${EXPECTED}"
           if [[ "${IS_DRAFT}" == "false" && "${ASSET_COUNT}" -ge "${EXPECTED}" ]]; then
             echo "already_done=true" >> "$GITHUB_OUTPUT"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "already_done=false" >> "$GITHUB_OUTPUT"
+
+          # Every file is cross-checked against the second source, so the
+          # second source must already have this month.
+          if [[ -z "${CD_DIR}" && "${ALLOW_UNVERIFIED}" != "true" ]]; then
+            echo "::warning::Casa dos Dados does not have ${TAG} yet. Waiting, so that every file can be cross-checked."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "already_done=false" >> "$GITHUB_OUTPUT"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
           fi
 
   # ─────────────────────────────────────────────────────────────
@@ -152,7 +170,7 @@ jobs:
   create-release:
     name: Create draft release
     needs: detect
-    if: needs.detect.outputs.already_done == 'false'
+    if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
@@ -171,7 +189,7 @@ jobs:
           EXISTING=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json id 2>/dev/null || echo "")
           if [[ -z "${EXISTING}" ]]; then
             echo "Creating new draft release ${TAG}"
-            NOTES="Dados publicos de CNPJ da Receita Federal - ${MONTH}. Fonte: Receita Federal (WebDAV) com fallback para Casa dos Dados. Inclui checksums.md5 para verificacao de integridade."
+            NOTES="Dados publicos de CNPJ da Receita Federal - ${MONTH}. Fonte: Receita Federal (WebDAV) com fallback para Casa dos Dados. Inclui checksums.sha256 para verificacao de integridade."
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "CNPJ ${MONTH}" \
@@ -193,7 +211,7 @@ jobs:
   upload-file:
     name: "Upload ${{ matrix.name }}"
     needs: [detect, create-release]
-    if: needs.detect.outputs.already_done == 'false'
+    if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -213,9 +231,9 @@ jobs:
             --json assets --jq '.assets[].name' 2>/dev/null || echo "")
           HAS_ZIP=$(echo "${ASSETS}" | grep -cxF "${FNAME}" || true)
           HAS_PART=$(echo "${ASSETS}" | grep -cxF "${FNAME}.part-aa" || true)
-          HAS_MD5=$(echo "${ASSETS}" | grep -cxF "${FNAME}.md5" || true)
-          if [[ ( "${HAS_ZIP}" -gt 0 || "${HAS_PART}" -gt 0 ) && "${HAS_MD5}" -gt 0 ]]; then
-            echo "Asset ${FNAME} already uploaded (zip+md5 present), skipping"
+          HAS_SUM=$(echo "${ASSETS}" | grep -cxF "${FNAME}.sha256" || true)
+          if [[ ( "${HAS_ZIP}" -gt 0 || "${HAS_PART}" -gt 0 ) && "${HAS_SUM}" -gt 0 ]]; then
+            echo "Asset ${FNAME} already uploaded (zip+sha256 present), skipping"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -231,6 +249,7 @@ jobs:
           RF_DIR: ${{ needs.detect.outputs.rf_dir }}
           CD_DIR: ${{ needs.detect.outputs.cd_dir }}
           BEST_SOURCE: ${{ needs.detect.outputs.source }}
+          ALLOW_UNVERIFIED: ${{ github.event.inputs.allow_unverified }}
         shell: bash
         run: |
           set -euo pipefail
@@ -257,6 +276,11 @@ jobs:
               "${url}"
           }
 
+          # Hash a remote file while streaming it; nothing is written to disk.
+          stream_sha256() {
+            curl -fsSL --max-time 7200 "$1" | sha256sum | cut -d' ' -f1
+          }
+
           while [[ ${ATTEMPT} -lt ${MAX_RETRIES} ]]; do
             ATTEMPT=$((ATTEMPT + 1))
             echo "=== Attempt ${ATTEMPT}/${MAX_RETRIES} for ${FNAME} ==="
@@ -271,14 +295,17 @@ jobs:
               FALLBACK_URL="${RF_URL}"
             fi
 
-            DOWNLOADED=false
+            USED_URL=""
             if download_file "${PRIMARY_URL}" "${FNAME}.tmp"; then
-              DOWNLOADED=true
-            elif [[ -n "${FALLBACK_URL}" ]] && download_file "${FALLBACK_URL}" "${FNAME}.tmp"; then
-              DOWNLOADED=true
+              USED_URL="${PRIMARY_URL}"
+            elif [[ -n "${FALLBACK_URL}" ]]; then
+              rm -f "${FNAME}.tmp"
+              if download_file "${FALLBACK_URL}" "${FNAME}.tmp"; then
+                USED_URL="${FALLBACK_URL}"
+              fi
             fi
 
-            if [[ "${DOWNLOADED}" != "true" ]]; then
+            if [[ -z "${USED_URL}" ]]; then
               echo "::warning::Download failed on attempt ${ATTEMPT}"
               sleep $((ATTEMPT * 30))
               continue
@@ -295,28 +322,37 @@ jobs:
             fi
             echo "OK Size verified (${ACTUAL_SIZE} bytes)"
 
-            # ── Compute real MD5 ─────────────────────────────────────────
-            REAL_MD5=$(md5sum "${FNAME}.tmp" | cut -d' ' -f1)
-            echo "MD5: ${REAL_MD5}"
+            # ── SHA-256 of the downloaded file ───────────────────────────
+            REAL_SHA=$(sha256sum "${FNAME}.tmp" | cut -d' ' -f1)
+            echo "SHA-256: ${REAL_SHA}"
 
-            # ── Cross-source size check via HEAD ─────────────────────────
-            if [[ "${BEST_SOURCE}" == "receita_federal" && -n "${CD_URL}" ]]; then
+            # ── Cross-check against the OTHER source (streamed, not stored) ──
+            if [[ "${USED_URL}" == "${RF_URL}" ]]; then
               CROSS_URL="${CD_URL}"
-            elif [[ "${BEST_SOURCE}" != "receita_federal" ]]; then
-              CROSS_URL="${RF_URL}"
             else
-              CROSS_URL=""
+              CROSS_URL="${RF_URL}"
             fi
 
             if [[ -n "${CROSS_URL}" ]]; then
-              CROSS_SIZE=$(curl -fLsI --max-time 30 "${CROSS_URL}" \
-                | grep -i '^content-length:' | tail -1 \
-                | tr -d '[:space:]\r' | cut -d: -f2 || echo "")
-              if [[ -n "${CROSS_SIZE}" && "${CROSS_SIZE}" != "${ACTUAL_SIZE}" ]]; then
-                echo "::warning::Cross-source size differs (ours=${ACTUAL_SIZE}, cross=${CROSS_SIZE})"
-              elif [[ -n "${CROSS_SIZE}" ]]; then
-                echo "OK Cross-source size matches (${CROSS_SIZE} bytes)"
+              echo "Cross-checking against: ${CROSS_URL}"
+              if ! CROSS_SHA=$(stream_sha256 "${CROSS_URL}"); then
+                echo "::warning::Cross-check download failed on attempt ${ATTEMPT}"
+                rm -f "${FNAME}.tmp"
+                sleep $((ATTEMPT * 30))
+                continue
               fi
+              if [[ "${CROSS_SHA}" != "${REAL_SHA}" ]]; then
+                echo "::warning::Sources disagree for ${FNAME}: ${REAL_SHA} vs ${CROSS_SHA}"
+                rm -f "${FNAME}.tmp"
+                sleep $((ATTEMPT * 30))
+                continue
+              fi
+              echo "OK Both sources serve identical bytes"
+            elif [[ "${ALLOW_UNVERIFIED}" == "true" ]]; then
+              echo "::warning::No second source for ${FNAME}; published without cross-check"
+            else
+              echo "::error::No second source available for ${FNAME}"
+              exit 1
             fi
 
             mv "${FNAME}.tmp" "${FNAME}"
@@ -341,14 +377,14 @@ jobs:
               rm "${FNAME}"
             fi
 
-            # ── Upload per-file MD5 sidecar (finalize collects them) ─────
-            printf '%s  %s\n' "${REAL_MD5}" "${FNAME}" > "${FNAME}.md5"
-            gh release upload "${TAG}" "${FNAME}.md5" \
+            # ── Upload per-file SHA-256 sidecar (finalize collects them) ─
+            printf '%s  %s\n' "${REAL_SHA}" "${FNAME}" > "${FNAME}.sha256"
+            gh release upload "${TAG}" "${FNAME}.sha256" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
-            rm "${FNAME}.md5"
+            rm "${FNAME}.sha256"
 
-            echo "OK ${FNAME} uploaded successfully (MD5: ${REAL_MD5})"
+            echo "OK ${FNAME} uploaded successfully (SHA-256: ${REAL_SHA})"
             exit 0
           done
 
@@ -362,7 +398,7 @@ jobs:
     name: Publish release
     needs: [detect, create-release, upload-file]
     if: |
-      needs.detect.outputs.already_done == 'false' &&
+      needs.detect.outputs.proceed == 'true' &&
       !failure() && !cancelled()
     runs-on: ubuntu-latest
 
@@ -397,35 +433,39 @@ jobs:
           print('All ' + str(len(matrix['include'])) + ' files present')
           " "${ASSETS_JSON}"
 
-          # Collect per-file MD5 sidecars
+          # Collect per-file SHA-256 sidecars
           NAMES=$(echo "${MATRIX}" | python3 -c "
           import sys, json
           matrix = json.load(sys.stdin)
           for item in matrix['include']:
-              print(item['name'] + '.md5')
+              print(item['name'] + '.sha256')
           " | sort)
 
-          mkdir -p md5_parts
-          while IFS= read -r md5file; do
+          mkdir -p sum_parts
+          while IFS= read -r sumfile; do
             gh release download "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
-              --pattern "${md5file}" \
-              --dir md5_parts/ 2>/dev/null \
-              || echo "::warning::Could not download ${md5file}"
+              --pattern "${sumfile}" \
+              --dir sum_parts/ 2>/dev/null \
+              || echo "::warning::Could not download ${sumfile}"
           done <<< "${NAMES}"
 
-          # Build combined checksums.md5
-          sort md5_parts/*.md5 > checksums.md5
-          echo "checksums.md5 contents:"
-          cat checksums.md5
+          # Build combined checksums.sha256
+          cat sum_parts/*.sha256 | sort -k2 > checksums.sha256
+          echo "checksums.sha256 contents:"
+          cat checksums.sha256
 
-          gh release upload "${TAG}" checksums.md5 \
+          gh release upload "${TAG}" checksums.sha256 \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
-          # Clean up individual .md5 sidecars
-          while IFS= read -r md5file; do
-            gh release delete-asset "${TAG}" "${md5file}" \
+          # Drop the legacy MD5 file from releases published by older versions
+          gh release delete-asset "${TAG}" checksums.md5 \
+            --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
+
+          # Clean up individual .sha256 sidecars
+          while IFS= read -r sumfile; do
+            gh release delete-asset "${TAG}" "${sumfile}" \
               --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
           done <<< "${NAMES}"
 
