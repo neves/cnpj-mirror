@@ -394,16 +394,27 @@ jobs:
             GH_LIMIT=2147483648
             PART_SUMS=""
             if [[ ${ACTUAL_SIZE} -gt ${GH_LIMIT} ]]; then
-              echo "File is ${ACTUAL_SIZE} bytes (>2GB), splitting into 1.9GB parts"
-              split -b 1900000000 --suffix-length=2 "${FNAME}" "${FNAME}.part-"
-              PART_SUMS=$(sha256sum "${FNAME}.part-"*)
-              echo "${PART_SUMS}"
-              for PART in "${FNAME}.part-"*; do
+              PART_BYTES=1900000000
+              echo "File is ${ACTUAL_SIZE} bytes (>2GB), uploading in parts of ${PART_BYTES} bytes"
+              # One part at a time: cut, hash, upload, delete. Only one part
+              # exists on disk alongside the original.
+              OFFSET=0
+              IDX=0
+              while [[ ${OFFSET} -lt ${ACTUAL_SIZE} ]]; do
+                SUFFIX=$(printf "\\$(printf '%03o' $((97 + IDX / 26)))\\$(printf '%03o' $((97 + IDX % 26)))")
+                PART="${FNAME}.part-${SUFFIX}"
+                dd if="${FNAME}" of="${PART}" bs=16M skip="${OFFSET}" count="${PART_BYTES}" \
+                  iflag=skip_bytes,count_bytes status=none
+                PART_SUMS+="$(sha256sum "${PART}")"$'\n'
                 echo "Uploading part: ${PART}"
                 gh release upload "${TAG}" "${PART}" \
                   --repo "${GITHUB_REPOSITORY}" \
                   --clobber
+                rm "${PART}"
+                OFFSET=$((OFFSET + PART_BYTES))
+                IDX=$((IDX + 1))
               done
+              PART_SUMS="${PART_SUMS%$'\n'}"
               rm "${FNAME}"
             else
               echo "Uploading ${FNAME} (${ACTUAL_SIZE} bytes)"
