@@ -39,6 +39,113 @@ O significado e a ordem das colunas de cada tabela estão no dicionário de dado
 
 Uma empresa aparece em `Empresas`, seus estabelecimentos em `Estabelecimentos` e seus sócios em `Socios`, ligados pelo CNPJ básico (os 8 primeiros dígitos). Os números no nome (`Empresas0` a `Empresas9`) dividem o volume em partes que não são faixas de CNPJ: em `Socios0`, `Socios8` e `Socios9` os CNPJs básicos vão de cerca de 00000000 a 98000000. Para achar um CNPJ, leia todas as partes.
 
+## Schema dos CSVs
+
+Os CSVs não têm cabeçalho: a ordem das colunas é a do [layout oficial da Receita Federal](https://www.gov.br/receitafederal/dados/cnpj-metadados.pdf). Conferi essa ordem e o número de colunas contra os dados de 2026-12. Os nomes da coluna "Nome sugerido" são uma sugestão deste projeto, não vêm da Receita.
+
+O que vale para todas as tabelas:
+
+- Campos vazios aparecem como `""`. Datas são `AAAAMMDD`. Em `Simples`, as colunas de exclusão do Simples e de opção e exclusão do MEI usam `00000000` quando não há data.
+- Valores decimais usam vírgula e não têm separador de milhar (`120000000000,00`).
+- Códigos têm zeros à esquerda (`"0001"`, `"08"`), então devem ser lidos como texto.
+- Os formatos abaixo foram observados nas primeiras 500.000 linhas de `Empresas1`, `Estabelecimentos1`, `Socios1` e `Simples`, e nas tabelas de domínio inteiras. Um valor que não apareceu na amostra pode existir nos demais arquivos.
+
+### Empresas (`Empresas0` a `Empresas9`, 7 colunas)
+
+| # | Campo (layout da Receita) | Nome sugerido | Formato observado |
+|---|---------------------------|---------------|-------------------|
+| 1 | CNPJ básico (8 primeiros dígitos) | `cnpj_basico` | 8 dígitos |
+| 2 | Razão social / nome empresarial | `razao_social` | texto, até 150 caracteres |
+| 3 | Natureza jurídica | `natureza_juridica` | 4 dígitos, código de `Naturezas` |
+| 4 | Qualificação do responsável | `qualificacao_responsavel` | 2 dígitos, código de `Qualificacoes` |
+| 5 | Capital social | `capital_social` | decimal com vírgula, ex. `"0,00"` |
+| 6 | Porte da empresa | `porte` | `00` não informado, `01` micro empresa, `03` empresa de pequeno porte, `05` demais (`00` não apareceu na amostra) |
+| 7 | Ente federativo responsável | `ente_federativo` | só para natureza jurídica 1xxx; vazio nas demais. Ex.: `"UNIÃO"`, `"MATO GROSSO"`, `"SÃO PAULO - SP"` |
+
+### Estabelecimentos (`Estabelecimentos0` a `Estabelecimentos9`, 30 colunas)
+
+O CNPJ completo é `cnpj_basico` + `cnpj_ordem` + `cnpj_dv` (8 + 4 + 2 dígitos).
+
+| # | Campo (layout da Receita) | Nome sugerido | Formato observado |
+|---|---------------------------|---------------|-------------------|
+| 1 | CNPJ básico | `cnpj_basico` | 8 dígitos |
+| 2 | CNPJ ordem (9º ao 12º dígito) | `cnpj_ordem` | 4 dígitos |
+| 3 | CNPJ DV (dois últimos dígitos) | `cnpj_dv` | 2 dígitos |
+| 4 | Identificador matriz/filial | `matriz_filial` | `1` matriz, `2` filial |
+| 5 | Nome fantasia | `nome_fantasia` | texto; vazio em cerca de metade das linhas |
+| 6 | Situação cadastral | `situacao_cadastral` | `01` nula, `02` ativa, `03` suspensa, `04` inapta, `08` baixada |
+| 7 | Data da situação cadastral | `data_situacao_cadastral` | `AAAAMMDD` |
+| 8 | Motivo da situação cadastral | `motivo_situacao_cadastral` | 2 dígitos, código de `Motivos` |
+| 9 | Nome da cidade no exterior | `cidade_exterior` | texto; quase sempre vazio |
+| 10 | País | `pais` | 3 dígitos, código de `Paises`; vazio para o Brasil |
+| 11 | Data de início da atividade | `data_inicio_atividade` | `AAAAMMDD` |
+| 12 | CNAE fiscal principal | `cnae_principal` | 7 dígitos, código de `Cnaes` |
+| 13 | CNAE fiscal secundária | `cnaes_secundarios` | vários códigos de 7 dígitos separados por vírgula dentro do mesmo campo, ou vazio |
+| 14 | Tipo de logradouro | `tipo_logradouro` | texto, ex. `"RUA"`, `"AVENIDA"`; pode ser vazio |
+| 15 | Logradouro | `logradouro` | texto |
+| 16 | Número | `numero` | texto livre; sem número vem como `"S/N"` (também `"SN"`, `"S N"`) |
+| 17 | Complemento | `complemento` | texto, frequentemente vazio |
+| 18 | Bairro | `bairro` | texto |
+| 19 | CEP | `cep` | 8 dígitos; em alguns registros tem 7 (zero à esquerda perdido) ou é vazio |
+| 20 | UF | `uf` | sigla de 2 letras (28 valores distintos na amostra) |
+| 21 | Município | `municipio` | 4 dígitos, código de `Municipios` |
+| 22 | DDD 1 | `ddd_1` | texto livre, normalmente 2 dígitos (na amostra, de 2 a 4 caracteres) |
+| 23 | Telefone 1 | `telefone_1` | texto livre, normalmente 7 ou 8 dígitos |
+| 24 | DDD 2 | `ddd_2` | idem |
+| 25 | Telefone 2 | `telefone_2` | idem |
+| 26 | DDD do fax | `ddd_fax` | idem |
+| 27 | Fax | `fax` | idem |
+| 28 | Correio eletrônico | `email` | texto livre; há valores inválidos, como `"-"` e sequências de zeros |
+| 29 | Situação especial | `situacao_especial` | texto, ex. `"FALIDO"`, `"RECUPERACAO JUDICIAL"`, `"EM LIQUIDACAO"`; quase sempre vazio |
+| 30 | Data da situação especial | `data_situacao_especial` | `AAAAMMDD`; vazio quando não há situação especial |
+
+Os campos de telefone, DDD e e-mail são digitados livremente e não foram normalizados pela Receita.
+
+### Simples (`Simples`, 7 colunas)
+
+| # | Campo (layout da Receita) | Nome sugerido | Formato observado |
+|---|---------------------------|---------------|-------------------|
+| 1 | CNPJ básico | `cnpj_basico` | 8 dígitos |
+| 2 | Opção pelo Simples | `opcao_simples` | `S` sim, `N` não (o layout prevê vazio para outros casos, que não apareceu na amostra) |
+| 3 | Data de opção pelo Simples | `data_opcao_simples` | `AAAAMMDD` |
+| 4 | Data de exclusão do Simples | `data_exclusao_simples` | `AAAAMMDD`, `00000000` se não houver |
+| 5 | Opção pelo MEI | `opcao_mei` | `S` sim, `N` não |
+| 6 | Data de opção pelo MEI | `data_opcao_mei` | `AAAAMMDD`, `00000000` se não houver |
+| 7 | Data de exclusão do MEI | `data_exclusao_mei` | `AAAAMMDD`, `00000000` se não houver |
+
+### Sócios (`Socios0` a `Socios9`, 11 colunas)
+
+| # | Campo (layout da Receita) | Nome sugerido | Formato observado |
+|---|---------------------------|---------------|-------------------|
+| 1 | CNPJ básico | `cnpj_basico` | 8 dígitos |
+| 2 | Identificador de sócio | `identificador_socio` | `1` pessoa jurídica, `2` pessoa física, `3` estrangeiro |
+| 3 | Nome do sócio (PF) ou razão social (PJ) | `nome_socio` | texto |
+| 4 | CNPJ/CPF do sócio | `documento_socio` | PF: CPF mascarado, `***999999**` (só os 6 dígitos do meio). PJ: 8 dígitos. Estrangeiro: vazio |
+| 5 | Qualificação do sócio | `qualificacao_socio` | 2 dígitos, código de `Qualificacoes` |
+| 6 | Data de entrada na sociedade | `data_entrada` | `AAAAMMDD` |
+| 7 | País | `pais` | 3 dígitos, código de `Paises`; só para sócio estrangeiro |
+| 8 | Representante legal (CPF) | `cpf_representante` | CPF mascarado; `***000000**` quando não há representante |
+| 9 | Nome do representante | `nome_representante` | texto; vazio quando não há representante |
+| 10 | Qualificação do representante legal | `qualificacao_representante` | 2 dígitos, código de `Qualificacoes`; `00` quando não há |
+| 11 | Faixa etária | `faixa_etaria` | `1` 0 a 12 anos, `2` 13 a 20, `3` 21 a 30, `4` 31 a 40, `5` 41 a 50, `6` 51 a 60, `7` 61 a 70, `8` 71 a 80, `9` mais de 80, `0` não se aplica |
+
+O CPF é mascarado pela Receita (oculta os três primeiros dígitos e os dois verificadores), conforme o art. 129 da Lei 13.473/2017.
+
+### Tabelas de domínio (2 colunas cada)
+
+Todas têm `codigo;descricao`. O código liga a tabela ao campo que a usa.
+
+| Arquivo | Código | Descrição | Usado em |
+|---------|--------|-----------|----------|
+| `Cnaes` | 7 dígitos | atividade econômica | Estabelecimentos 12 e 13 |
+| `Motivos` | 2 dígitos | motivo da situação cadastral | Estabelecimentos 8 |
+| `Municipios` | 4 dígitos | município | Estabelecimentos 21 |
+| `Naturezas` | 4 dígitos | natureza jurídica | Empresas 3 |
+| `Paises` | 3 dígitos | país | Estabelecimentos 10, Sócios 7 |
+| `Qualificacoes` | 2 dígitos | qualificação de sócio ou responsável | Empresas 4, Sócios 5 e 10 |
+
+`Motivos.zip` existe nos arquivos da Receita, mas o PDF do layout não o descreve. As duas colunas acima foram conferidas nos dados.
+
 ## Como baixar
 
 Um mês inteiro, com a [CLI do GitHub](https://cli.github.com/):
@@ -105,6 +212,8 @@ Os scripts em `scripts/` têm testes de unidade:
 ```
 python3 -m unittest discover -s tests
 ```
+
+O workflow manual [`profile-schema.yml`](.github/workflows/profile-schema.yml) (Actions, Profile CSV schema) baixa uma tabela de cada tipo de um release e mostra, por coluna, o formato e a distribuição dos valores. Foi a base da seção "Schema dos CSVs" e serve para rechecar o schema em meses futuros.
 
 ## Volume e retenção
 
