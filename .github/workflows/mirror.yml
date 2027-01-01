@@ -70,9 +70,11 @@ jobs:
             TARGET_MONTH="${MANUAL_MONTH}"
           else
             TARGET_MONTH=""
+            # Only months whose folder has been untouched for 6 hours: while the
+            # Receita is still uploading, the folder keeps changing.
             RF_MONTHS=$(curl -sf --max-time 30 -X PROPFIND \
               -H "Depth: 1" "${WEBDAV_BASE}/" \
-              | python3 scripts/parse-months.py 2>/dev/null || echo "")
+              | python3 scripts/parse-months.py --min-age-hours 6 2>/dev/null || echo "")
 
             for M in ${RF_MONTHS}; do
               COUNT=$(curl -sf --max-time 30 -X PROPFIND \
