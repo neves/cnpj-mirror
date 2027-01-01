@@ -24,6 +24,35 @@ O download usa a fonte mais rápida e cai para a outra se falhar. A outra fonte 
 
 O GitHub limita cada arquivo de release a 2 GiB. Arquivos maiores (hoje, `Estabelecimentos0.zip`, com 2,19 GiB) são divididos em partes `.part-aa`, `.part-ab`, e assim por diante.
 
+## Como baixar
+
+Um mês inteiro, com a [CLI do GitHub](https://cli.github.com/):
+
+```
+gh release download 2026-12 --repo neves/cnpj-mirror
+```
+
+Só alguns arquivos (o `--pattern` pode ser repetido):
+
+```
+gh release download 2026-12 --repo neves/cnpj-mirror \
+  --pattern 'Empresas*.zip' --pattern checksums.sha256
+```
+
+Sem a CLI, cada arquivo tem uma URL direta:
+
+```
+https://github.com/neves/cnpj-mirror/releases/download/2026-12/Empresas0.zip
+```
+
+Para listar os meses disponíveis: `gh release list --repo neves/cnpj-mirror`.
+
+Se o release tiver arquivos divididos, remonte antes de usar:
+
+```
+cat Estabelecimentos0.zip.part-* > Estabelecimentos0.zip
+```
+
 ## Verificação de integridade
 
 `checksums.sha256` contém o SHA-256 de cada arquivo. Para arquivos divididos, tem uma linha para cada parte e outra para o arquivo inteiro:
