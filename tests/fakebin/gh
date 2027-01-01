@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Fake `gh` for tests: a release is a directory ($FAKE_RELEASE_DIR)."""
+import json
+import os
+import shutil
+import sys
+
+D = os.environ["FAKE_RELEASE_DIR"]
+os.makedirs(D, exist_ok=True)
+a = sys.argv[1:]
+
+if a[:2] == ["release", "upload"]:
+    for f in (x for x in a[3:] if not x.startswith("--")):
+        if os.path.isfile(f):
+            shutil.copy(f, os.path.join(D, os.path.basename(f)))
+elif a[:2] == ["release", "delete-asset"]:
+    p = os.path.join(D, a[3])
+    if os.path.exists(p):
+        os.remove(p)
+elif a[:2] == ["release", "view"]:
+    names = sorted(os.listdir(D))
+    jq = a[a.index("--jq") + 1] if "--jq" in a else ""
+    if jq == ".assets[].name":
+        print("\n".join(names))
+    else:
+        print(json.dumps({"assets": [{"name": n, "size": os.path.getsize(os.path.join(D, n))} for n in names]}))
+else:
+    sys.exit("fake gh: unsupported: " + " ".join(a))
