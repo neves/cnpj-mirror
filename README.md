@@ -80,14 +80,31 @@ A Receita Federal não publica checksums. A garantia de cópia exata vem da comp
 
 ## Automação
 
-O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 06:00 UTC, e também sob demanda (Actions, Mirror CNPJ, Run workflow, com o mês `YYYY-MM` opcional).
+O workflow [`mirror.yml`](.github/workflows/mirror.yml) roda todos os dias às 06:00 UTC, e também sob demanda (Actions, Mirror CNPJ, Run workflow). Só uma execução roda por vez; as demais esperam na fila.
 
-1. `detect`: descobre o mês mais recente com os 37 arquivos completos, lista nome e tamanho de cada um e mede qual fonte é mais rápida.
+1. `detect`: escolhe o mês mais recente que tenha os 37 arquivos e cuja pasta na Receita esteja sem alteração há 6 horas (enquanto a Receita ainda envia arquivos, a pasta muda). Lista nome e tamanho de cada arquivo. Mede qual fonte é mais rápida baixando 10 MiB de um arquivo grande em cada uma. Se o mês já está publicado e completo, a execução termina aqui.
 2. `create-release`: cria o release em rascunho (draft), ou reutiliza o existente.
-3. `upload-file`: um job por arquivo, em paralelo. Baixa, confere o tamanho, confere o SHA-256 contra a outra fonte, divide se passar de 2 GiB, envia ao release e grava o hash. Até 3 tentativas por arquivo.
-4. `finalize`: confere que todos os arquivos estão no release, monta o `checksums.sha256` e publica o release.
+3. `upload-file`: um job por arquivo, em paralelo. Baixa da fonte mais rápida (retomando se a conexão cair, com fallback para a outra), confere o tamanho, calcula o SHA-256 e compara com o SHA-256 do mesmo arquivo lido da outra fonte. Arquivos acima de 2 GiB são cortados, hasheados e enviados uma parte por vez. Até 3 tentativas por arquivo.
+4. `finalize`: confere que todos os arquivos estão no release, junta os hashes no `checksums.sha256` (mantendo os de arquivos já verificados em execuções anteriores) e publica. O release só deixa de ser rascunho aqui, e só recebe o selo "Latest" se for o mês mais recente.
+5. `retry`: se `upload-file` ou `finalize` falhar, dispara uma nova execução após 5 minutos, no máximo 2 vezes. Arquivos já enviados são pulados.
 
-O release fica em rascunho até o mês inteiro estar espelhado. Se o workflow for interrompido, a próxima execução pula os arquivos já enviados.
+Se a Receita alterar arquivos de um mês já publicado, a execução diária registra um aviso com os nomes, mas não sobrescreve o release.
+
+Parâmetros da execução manual:
+
+| Parâmetro | Efeito |
+|-----------|--------|
+| `month` | Mês `YYYY-MM` a espelhar. Vazio escolhe o mais recente. |
+| `allow_unverified` | Publica mesmo que a segunda fonte ainda não tenha o mês (sem conferência cruzada). Não recomendado. |
+| `retry_attempt` | Contador interno das novas tentativas. Deixe em 0. |
+
+## Desenvolvimento
+
+Os scripts em `scripts/` têm testes de unidade:
+
+```
+python3 -m unittest discover -s tests
+```
 
 ## Volume e retenção
 
